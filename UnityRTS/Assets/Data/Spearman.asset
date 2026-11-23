@@ -1,0 +1,33 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 96734e8cea856f0429a126a25ce9efe5, type: 3}
+  m_Name: Spearman
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Data.UnitData
+  UnitName: Spearman
+  Type: 3
+  MaxHealth: 100
+  Damage: 8
+  Speed: 4.5
+  Cost:
+    Wood: 0
+    Iron: 40
+    Food: 60
+    Gold: 0
+  TrainTime: 5
+  PopulationCost: 1
+  WorkerCost: 1
+  RequiredTier: 1
+  CounterModifiers:
+  - TargetType: 4
+    DamageMultiplier: 3
+  Prefab: {fileID: 9061120594614808431, guid: 338459b583fdb3d4f8a106e7746751b2, type: 3}
+  Icon: {fileID: 0}

@@ -1,0 +1,34 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e172d7b768dabb0418785ccd7a39b897, type: 3}
+  m_Name: TownCenter_T1
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Data.BuildingData
+  BuildingName: Town Center (T1)
+  Type: 0
+  Tier: 1
+  MaxHealth: 2500
+  Cost:
+    Wood: 0
+    Iron: 0
+    Food: 0
+    Gold: 0
+  RequiredTier: 1
+  BuildTime: 0
+  UpgradeTarget: {fileID: 11400000, guid: 06393bc4c83895944b307dbaa27efa89, type: 2}
+  PopulationBonus: 0
+  MaxWorkerSlots: 0
+  TrainableUnits:
+  - {fileID: 11400000, guid: a0d0d6c8ed6a7ed429c42080dc1e0c17, type: 2}
+  MaxProductionQueue: 10
+  RequiresWorkerToTrain: 0
+  Prefab: {fileID: 9095310120022673628, guid: e21651140acbd7d4fa928a15c5bd54e5, type: 3}
+  Icon: {fileID: 0}

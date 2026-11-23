@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e172d7b768dabb0418785ccd7a39b897, type: 3}
+  m_Name: Engineer
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Data.BuildingData
+  BuildingName: Engineer
+  Type: 5
+  Tier: 1
+  MaxHealth: 1400
+  Cost:
+    Wood: 300
+    Iron: 200
+    Food: 0
+    Gold: 100
+  RequiredTier: 2
+  BuildTime: 12
+  UpgradeTarget: {fileID: 0}
+  PopulationBonus: 0
+  MaxWorkerSlots: 0
+  TrainableUnits:
+  - {fileID: 11400000, guid: 37d5d9b10e12a504591bdc011c568fa1, type: 2}
+  - {fileID: 11400000, guid: 851dc742bea039b4fbc43a7ca5a2959f, type: 2}
+  MaxProductionQueue: 10
+  RequiresWorkerToTrain: 1
+  Prefab: {fileID: 5191150610487995494, guid: 3368e3b6d1b0a9a489767adf85a94d3f, type: 3}
+  Icon: {fileID: 0}

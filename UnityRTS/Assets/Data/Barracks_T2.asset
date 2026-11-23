@@ -1,0 +1,36 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e172d7b768dabb0418785ccd7a39b897, type: 3}
+  m_Name: Barracks_T2
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Data.BuildingData
+  BuildingName: Barracks (T2)
+  Type: 3
+  Tier: 2
+  MaxHealth: 1500
+  Cost:
+    Wood: 100
+    Iron: 100
+    Food: 0
+    Gold: 50
+  RequiredTier: 2
+  BuildTime: 10
+  UpgradeTarget: {fileID: 0}
+  PopulationBonus: 0
+  MaxWorkerSlots: 0
+  TrainableUnits:
+  - {fileID: 11400000, guid: 00341d27abefb2f41ad0d12c880c1814, type: 2}
+  - {fileID: 11400000, guid: 9bad9fd85a79fc448b3569cf8d9ada0f, type: 2}
+  - {fileID: 11400000, guid: 78f95e6d9af019f49903ab3e7e1bc1c7, type: 2}
+  MaxProductionQueue: 10
+  RequiresWorkerToTrain: 1
+  Prefab: {fileID: 4511808350437584399, guid: 3fde867bd398bb24a9f310ec65692180, type: 3}
+  Icon: {fileID: 0}
