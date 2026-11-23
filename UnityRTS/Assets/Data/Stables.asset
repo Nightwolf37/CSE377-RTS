@@ -1,0 +1,34 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e172d7b768dabb0418785ccd7a39b897, type: 3}
+  m_Name: Stables
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Data.BuildingData
+  BuildingName: Stables
+  Type: 4
+  Tier: 1
+  MaxHealth: 1400
+  Cost:
+    Wood: 250
+    Iron: 150
+    Food: 0
+    Gold: 50
+  RequiredTier: 2
+  BuildTime: 12
+  UpgradeTarget: {fileID: 0}
+  PopulationBonus: 0
+  MaxWorkerSlots: 0
+  TrainableUnits:
+  - {fileID: 11400000, guid: bcd961d603a675d4c856e1c0e5c3cdf6, type: 2}
+  MaxProductionQueue: 10
+  RequiresWorkerToTrain: 1
+  Prefab: {fileID: 9008789309612841875, guid: dd9fe04165a6cf945a0baa1be573054d, type: 3}
+  Icon: {fileID: 0}
