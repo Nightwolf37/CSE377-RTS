@@ -56,6 +56,22 @@ namespace RTS.Input
             SyncFromCurrentTransform();
         }
 
+        /// <summary>Updates camera pan bounds and optional zoom ceiling (e.g. for larger procedural maps).</summary>
+        public void SetMapBounds(Vector2 minBounds, Vector2 maxBounds, float? maxZoom = null)
+        {
+            mapBoundsMin = minBounds;
+            mapBoundsMax = maxBounds;
+            if (maxZoom.HasValue) maxZoomDistance = Mathf.Max(minZoomDistance + 2f, maxZoom.Value);
+
+            targetFocus.x = Mathf.Clamp(targetFocus.x, mapBoundsMin.x, mapBoundsMax.x);
+            targetFocus.z = Mathf.Clamp(targetFocus.z, mapBoundsMin.y, mapBoundsMax.y);
+            currentFocus.x = Mathf.Clamp(currentFocus.x, mapBoundsMin.x, mapBoundsMax.x);
+            currentFocus.z = Mathf.Clamp(currentFocus.z, mapBoundsMin.y, mapBoundsMax.y);
+            targetDistance = Mathf.Clamp(targetDistance, minZoomDistance, maxZoomDistance);
+            currentDistance = Mathf.Clamp(currentDistance, minZoomDistance, maxZoomDistance);
+            ApplyTransform();
+        }
+
         /// <summary>Derives focus point, yaw, pitch, and zoom distance from the camera's starting transform.</summary>
         public void SyncFromCurrentTransform()
         {
