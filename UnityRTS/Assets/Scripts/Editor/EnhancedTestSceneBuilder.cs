@@ -4,6 +4,8 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using RTS.Buildings;
+using RTS.Combat;
+using RTS.Core;
 using RTS.Data;
 using RTS.DebugTools;
 using RTS.Economy;
@@ -22,6 +24,7 @@ namespace RTS.EditorTools
     {
         private const string DataDir = "Assets/Data";
         private const string PrefabDir = "Assets/Prefabs";
+        private const string ProjectileDir = "Assets/Prefabs/Projectiles";
         private const string MaterialDir = "Assets/Materials";
         private const string ScenePath = "Assets/Scenes/EnhancedTownCenterTest.unity";
 
@@ -32,7 +35,24 @@ namespace RTS.EditorTools
 
             EnsureFolder(DataDir);
             EnsureFolder(PrefabDir);
+            EnsureFolder(ProjectileDir);
             EnsureFolder(MaterialDir);
+
+            // ---- Ranged Projectile Prefabs ----
+            var arrowPrefab = BuildProjectilePrefab(
+                "Arrow", PrimitiveType.Capsule, new Vector3(0.09f, 0.09f, 0.85f),
+                new Vector3(90f, 0f, 0f), new Color(0.85f, 0.72f, 0.45f),
+                speed: 22f, arcHeight: 1.2f, spinInFlight: false, homeOntoTarget: true);
+
+            var catapultRockPrefab = BuildProjectilePrefab(
+                "CatapultRock", PrimitiveType.Sphere, new Vector3(0.45f, 0.45f, 0.45f),
+                Vector3.zero, new Color(0.42f, 0.40f, 0.38f),
+                speed: 13f, arcHeight: 3.8f, spinInFlight: true, homeOntoTarget: false);
+
+            var trebuchetStonePrefab = BuildProjectilePrefab(
+                "TrebuchetStone", PrimitiveType.Sphere, new Vector3(0.72f, 0.72f, 0.72f),
+                Vector3.zero, new Color(0.28f, 0.22f, 0.20f),
+                speed: 11f, arcHeight: 6.5f, spinInFlight: true, homeOntoTarget: false);
 
             // ---- Worker data + prefab ----
             var worker = LoadOrCreate<UnitData>($"{DataDir}/Worker.asset");
@@ -43,36 +63,61 @@ namespace RTS.EditorTools
             worker.Speed = 4f;
             worker.TrainTime = 5f;
             worker.PopulationCost = 1;
+            worker.WorkerCost = 0;
             worker.RequiredTier = 1;
             worker.Cost = new ResourceCost(food: 50);
+            worker.AttackRange = 1.5f;
+            worker.AttackCooldown = 1.2f;
+            worker.AggroRange = 3.5f;
+            worker.SplashRadius = 0f;
+            worker.BuildingDamageMultiplier = 1f;
+            worker.IsRanged = false;
+            worker.ProjectilePrefab = null;
 
             var capsule = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             capsule.name = "Worker";
             ApplyMaterial(capsule, "Worker");
-            capsule.AddComponent<WorkerController>(); // also adds the required Rigidbody
+            var workerCtrl = capsule.AddComponent<WorkerController>(); // also adds the required Rigidbody
+            ApplyUnitCombatFieldsToComponent(workerCtrl, worker);
             worker.Prefab = PrefabUtility.SaveAsPrefabAsset(capsule, $"{PrefabDir}/Worker.prefab");
             Object.DestroyImmediate(capsule);
             EditorUtility.SetDirty(worker);
             AssetDatabase.SaveAssets();
 
-            // ---- Town Center prefab (with TownCenter.mat and child SpawnPoint) ----
-            var tcPrimitive = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            tcPrimitive.name = "TownCenter";
-            tcPrimitive.transform.position = new Vector3(0f, 1.5f, 0f);
-            tcPrimitive.transform.localScale = new Vector3(3f, 3f, 3f);
-            ApplyMaterial(tcPrimitive, "TownCenter");
-            var tcPrefabCtrl = tcPrimitive.AddComponent<BuildingController>();
+            // ---- Town Center data: T2 first so T1 can reference it ----
+            var tc2 = LoadOrCreate<BuildingData>($"{DataDir}/TownCenter_T2.asset");
+            tc2.BuildingName = "Town Center (T2)";
+            tc2.Type = BuildingType.TownCenter;
+            tc2.Tier = 2;
+            tc2.MaxHealth = 3500;
+            tc2.Cost = new ResourceCost(wood: 400, iron: 200, gold: 150);
+            tc2.RequiredTier = 1;
+            tc2.BuildTime = 10f; // upgrade construction duration
+            tc2.UpgradeTarget = null;
+            tc2.TrainableUnits = new[] { worker };
+            tc2.MaxProductionQueue = 10;
+            tc2.RequiresWorkerToTrain = false;
 
-            var prefabSpawn = new GameObject("SpawnPoint").transform;
-            prefabSpawn.SetParent(tcPrimitive.transform, true);
-            prefabSpawn.position = new Vector3(0f, 1f, -5f);
+            var tc1 = LoadOrCreate<BuildingData>($"{DataDir}/TownCenter_T1.asset");
+            tc1.BuildingName = "Town Center (T1)";
+            tc1.Type = BuildingType.TownCenter;
+            tc1.Tier = 1;
+            tc1.MaxHealth = 2500;
+            tc1.Cost = new ResourceCost();
+            tc1.RequiredTier = 1;
+            tc1.BuildTime = 0f;
+            tc1.UpgradeTarget = tc2;
+            tc1.TrainableUnits = new[] { worker };
+            tc1.MaxProductionQueue = 10;
+            tc1.RequiresWorkerToTrain = false;
 
-            var tcPrefabSo = new SerializedObject(tcPrefabCtrl);
-            tcPrefabSo.FindProperty("spawnPoint").objectReferenceValue = prefabSpawn;
-            tcPrefabSo.ApplyModifiedPropertiesWithoutUndo();
+            // ---- Town Center prefab (pre-constructed on Player 0, with TownCenter.mat and child SpawnPoint) ----
+            var tcPrefab = BuildPrebuiltTownCenterPrefab(
+                "TownCenter", tc1, playerId: 0, materialName: "TownCenter", fallbackColor: null);
 
-            var tcPrefab = PrefabUtility.SaveAsPrefabAsset(tcPrimitive, $"{PrefabDir}/TownCenter.prefab");
-            Object.DestroyImmediate(tcPrimitive);
+            // ---- Enemy Town Center prefab (pre-constructed on Player 1, red EnemyTownCenter.mat) ----
+            var enemyTcPrefab = BuildPrebuiltTownCenterPrefab(
+                "EnemyTownCenter", tc1, playerId: 1, materialName: "EnemyTownCenter", fallbackColor: new Color(0.72f, 0.16f, 0.16f));
 
             // ---- Town Center T2 prefab (distinct upgraded keep with TownCenter_T2.mat fallback) ----
             var tc2Primitive = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -96,90 +141,79 @@ namespace RTS.EditorTools
 
             var tc2PrefabSo = new SerializedObject(tc2PrefabCtrl);
             tc2PrefabSo.FindProperty("spawnPoint").objectReferenceValue = tc2Spawn;
+            tc2PrefabSo.FindProperty("buildingData").objectReferenceValue = tc2;
+            tc2PrefabSo.FindProperty("maxHealth").intValue = tc2.MaxHealth;
+            tc2PrefabSo.FindProperty("currentHealth").intValue = tc2.MaxHealth;
+            tc2PrefabSo.FindProperty("ownerPlayerId").intValue = 0;
+            tc2PrefabSo.FindProperty("isConstructed").boolValue = true;
+            tc2PrefabSo.FindProperty("constructionProgress").floatValue = 1f;
             tc2PrefabSo.ApplyModifiedPropertiesWithoutUndo();
 
             var tc2Prefab = PrefabUtility.SaveAsPrefabAsset(tc2Primitive, $"{PrefabDir}/TownCenter_T2.prefab");
             Object.DestroyImmediate(tc2Primitive);
 
-            // ---- Town Center data: T2 first so T1 can reference it ----
-            var tc2 = LoadOrCreate<BuildingData>($"{DataDir}/TownCenter_T2.asset");
-            tc2.BuildingName = "Town Center (T2)";
-            tc2.Type = BuildingType.TownCenter;
-            tc2.Tier = 2;
-            tc2.MaxHealth = 3500;
-            tc2.Cost = new ResourceCost(wood: 400, iron: 200, gold: 150);
-            tc2.RequiredTier = 1;
-            tc2.BuildTime = 10f; // upgrade construction duration
-            tc2.UpgradeTarget = null;
-            tc2.TrainableUnits = new[] { worker };
-            tc2.MaxProductionQueue = 10;
-            tc2.RequiresWorkerToTrain = false;
             tc2.Prefab = tc2Prefab;
             EditorUtility.SetDirty(tc2);
 
-            var tc1 = LoadOrCreate<BuildingData>($"{DataDir}/TownCenter_T1.asset");
-            tc1.BuildingName = "Town Center (T1)";
-            tc1.Type = BuildingType.TownCenter;
-            tc1.Tier = 1;
-            tc1.MaxHealth = 2500;
-            tc1.Cost = new ResourceCost();
-            tc1.RequiredTier = 1;
-            tc1.BuildTime = 0f;
-            tc1.UpgradeTarget = tc2;
-            tc1.TrainableUnits = new[] { worker };
-            tc1.MaxProductionQueue = 10;
-            tc1.RequiresWorkerToTrain = false;
             tc1.Prefab = tcPrefab;
             EditorUtility.SetDirty(tc1);
 
             // ---- Combat Troop data + prefabs (Swordsman, Archer, Spearman, Cavalry, Catapult, Trebuchet) ----
             var swordsman = BuildTroopUnit(
                 "Swordsman", UnitType.Swordsman,
-                hp: 120, dmg: 12, speed: 4.5f, attackRange: 2.0f, trainTime: 5f,
-                workerCost: 1, popCost: 1, scale: Vector3.one,
+                hp: 120, dmg: 12, speed: 4.5f, attackRange: 1.8f, attackCooldown: 1.0f, aggroRange: 8.0f,
+                trainTime: 5f, workerCost: 1, popCost: 1, scale: Vector3.one,
                 cost: new ResourceCost(food: 60, iron: 20),
                 fallbackColor: new Color(0.25f, 0.45f, 0.85f),
                 counters: null);
 
             var archer = BuildTroopUnit(
                 "Archer", UnitType.Archer,
-                hp: 80, dmg: 15, speed: 4.0f, attackRange: 8.0f, trainTime: 5f,
-                workerCost: 1, popCost: 1, scale: Vector3.one,
+                hp: 80, dmg: 15, speed: 4.0f, attackRange: 9.0f, attackCooldown: 1.2f, aggroRange: 11.0f,
+                trainTime: 5f, workerCost: 1, popCost: 1, scale: Vector3.one,
                 cost: new ResourceCost(food: 50, iron: 30),
                 fallbackColor: new Color(0.20f, 0.72f, 0.42f),
-                counters: null);
+                counters: null,
+                isRanged: true, projectilePrefab: arrowPrefab, projectileSpeed: 22f, projectileArcHeight: 1.2f);
 
             var spearman = BuildTroopUnit(
                 "Spearman", UnitType.Spearman,
-                hp: 100, dmg: 8, speed: 4.5f, attackRange: 2.5f, trainTime: 5f,
-                workerCost: 1, popCost: 1, scale: Vector3.one,
+                hp: 100, dmg: 8, speed: 4.5f, attackRange: 2.4f, attackCooldown: 1.1f, aggroRange: 8.5f,
+                trainTime: 5f, workerCost: 1, popCost: 1, scale: Vector3.one,
                 cost: new ResourceCost(food: 60, iron: 40),
                 fallbackColor: new Color(0.62f, 0.30f, 0.78f),
                 counters: new[] { new UnitCounterModifier { TargetType = UnitType.Cavalry, DamageMultiplier = 3f } });
 
             var cavalry = BuildTroopUnit(
                 "Cavalry", UnitType.Cavalry,
-                hp: 180, dmg: 14, speed: 7.0f, attackRange: 2.2f, trainTime: 6f,
-                workerCost: 1, popCost: 1, scale: new Vector3(1.15f, 1.15f, 1.15f),
+                hp: 180, dmg: 14, speed: 7.0f, attackRange: 2.0f, attackCooldown: 1.0f, aggroRange: 10.0f,
+                trainTime: 6f, workerCost: 1, popCost: 1, scale: new Vector3(1.15f, 1.15f, 1.15f),
                 cost: new ResourceCost(food: 80, iron: 40, gold: 20),
                 fallbackColor: new Color(0.75f, 0.50f, 0.22f),
                 counters: null);
 
             var catapult = BuildTroopUnit(
                 "Catapult", UnitType.Catapult,
-                hp: 150, dmg: 40, speed: 2.0f, attackRange: 10.0f, trainTime: 8f,
-                workerCost: 2, popCost: 2, scale: new Vector3(1.3f, 0.9f, 1.3f),
+                hp: 150, dmg: 40, speed: 2.0f, attackRange: 12.0f, attackCooldown: 2.5f, aggroRange: 13.5f,
+                trainTime: 8f, workerCost: 2, popCost: 2, scale: new Vector3(1.3f, 0.9f, 1.3f),
                 cost: new ResourceCost(food: 100, iron: 100, gold: 50),
                 fallbackColor: new Color(0.55f, 0.38f, 0.24f),
-                counters: null);
+                counters: null,
+                isRanged: true, projectilePrefab: catapultRockPrefab, projectileSpeed: 13f, projectileArcHeight: 3.8f,
+                splashRadius: 3.2f);
 
             var trebuchet = BuildTroopUnit(
                 "Trebuchet", UnitType.Trebuchet,
-                hp: 200, dmg: 75, speed: 1.5f, attackRange: 14.0f, trainTime: 12f,
-                workerCost: 4, popCost: 4, scale: new Vector3(1.45f, 1.25f, 1.45f),
+                hp: 200, dmg: 75, speed: 1.5f, attackRange: 16.0f, attackCooldown: 3.5f, aggroRange: 18.0f,
+                trainTime: 12f, workerCost: 4, popCost: 4, scale: new Vector3(1.45f, 1.25f, 1.45f),
                 cost: new ResourceCost(food: 150, iron: 100, gold: 100),
                 fallbackColor: new Color(0.42f, 0.28f, 0.18f),
-                counters: null);
+                counters: null,
+                isRanged: true, projectilePrefab: trebuchetStonePrefab, projectileSpeed: 11f, projectileArcHeight: 6.5f,
+                splashRadius: 1.5f, buildingDamageMultiplier: 2.0f);
+
+            // ---- Combat Test Dummy prefab ----
+            var dummyPrefab = BuildTestDummyPrefab();
 
             // ---- Barracks T1 & T2 prefabs ----
             var barracksPrefab = BuildMilitaryBuildingPrefab(
@@ -346,12 +380,20 @@ namespace RTS.EditorTools
 
             var economy = new GameObject("PlayerEconomy").AddComponent<PlayerEconomy>();
             new GameObject("PathfindingManager").AddComponent<PathfindingManager>();
+            new GameObject("MatchManager").AddComponent<MatchManager>();
 
             var tcGo = (GameObject)PrefabUtility.InstantiatePrefab(tcPrefab);
             tcGo.name = "TownCenter";
             tcGo.transform.position = new Vector3(0f, 1.5f, 0f);
             var tc = tcGo.GetComponent<BuildingController>();
-            tc.Initialize(tc1, playerId: 0, economy, startConstructed: true);
+            tc.Initialize(tc1, playerId: 0, ownerEconomy: economy, startConstructed: true);
+
+            // ---- Enemy Town Center (Player 1) — spawns already constructed; destroy it to win! ----
+            var enemyTcGo = (GameObject)PrefabUtility.InstantiatePrefab(enemyTcPrefab);
+            enemyTcGo.name = "EnemyTownCenter";
+            enemyTcGo.transform.position = new Vector3(0f, 1.5f, 34f);
+            var enemyTc = enemyTcGo.GetComponent<BuildingController>();
+            enemyTc.Initialize(tc1, playerId: 1, ownerEconomy: null, startConstructed: true);
 
             var cam = Camera.main;
 
@@ -364,7 +406,10 @@ namespace RTS.EditorTools
             var hSo = new SerializedObject(harness);
             hSo.FindProperty("economy").objectReferenceValue = economy;
             hSo.FindProperty("townCenter").objectReferenceValue = tc;
+            hSo.FindProperty("enemyTownCenter").objectReferenceValue = enemyTc;
+            hSo.FindProperty("townCenterData").objectReferenceValue = tc1;
             hSo.FindProperty("workerData").objectReferenceValue = worker;
+            hSo.FindProperty("enemyRaiderData").objectReferenceValue = swordsman;
             hSo.FindProperty("unitSelection").objectReferenceValue = selection;
             hSo.FindProperty("mainCamera").objectReferenceValue = cam;
             hSo.FindProperty("houseData").objectReferenceValue = house;
@@ -372,7 +417,33 @@ namespace RTS.EditorTools
             hSo.FindProperty("barracksData").objectReferenceValue = barracks1;
             hSo.FindProperty("stablesData").objectReferenceValue = stables;
             hSo.FindProperty("engineerData").objectReferenceValue = engineer;
+            hSo.FindProperty("testDummyPrefab").objectReferenceValue = dummyPrefab;
             hSo.ApplyModifiedPropertiesWithoutUndo();
+            EditorUtility.SetDirty(harness);
+
+            // ---- Combat Test Range (enemy dummies for melee, ranged, Spearman vs Cavalry, Catapult splash, Trebuchet siege) ----
+            var dummyParent = new GameObject("CombatTestDummies").transform;
+            SpawnSceneDummy(dummyPrefab, dummyParent, "TestDummy_Normal", new Vector3(-6f, 1f, 11f), 500);
+            SpawnSceneDummy(dummyPrefab, dummyParent, "TestDummy_Cavalry", new Vector3(0f, 1f, 12f), 500, actAsUnit: true, unitType: UnitType.Cavalry);
+            SpawnSceneDummy(dummyPrefab, dummyParent, "TestDummy_Splash_1", new Vector3(5.5f, 1f, 11f), 400);
+            SpawnSceneDummy(dummyPrefab, dummyParent, "TestDummy_Splash_2", new Vector3(7.3f, 1f, 11f), 400);
+            SpawnSceneDummy(dummyPrefab, dummyParent, "TestDummy_Splash_3", new Vector3(6.4f, 1f, 12.6f), 400);
+
+            var buildingDummy = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            buildingDummy.name = "TestDummy_Building";
+            buildingDummy.transform.SetParent(dummyParent, false);
+            buildingDummy.transform.position = new Vector3(12f, 1.1f, 11f);
+            buildingDummy.transform.localScale = new Vector3(2.2f, 2.2f, 2.2f);
+            ApplyMaterial(buildingDummy, "TestDummy", fallbackColor: new Color(0.85f, 0.20f, 0.20f));
+            var bdComp = buildingDummy.AddComponent<CombatTestDummy>();
+            bdComp.Configure("Building Dummy", 1000, teamPlayerId: 1, actAsBuilding: true);
+            var bdSo = new SerializedObject(bdComp);
+            bdSo.FindProperty("ownerPlayerId").intValue = 1;
+            bdSo.FindProperty("maxHealth").intValue = 1000;
+            bdSo.FindProperty("currentHealth").intValue = 1000;
+            bdSo.FindProperty("dummyLabel").stringValue = "Building Dummy";
+            bdSo.FindProperty("simulateBuilding").boolValue = true;
+            bdSo.ApplyModifiedPropertiesWithoutUndo();
 
             // ---- Starter trees in a ring near Town Center ----
             var resourceParent = new GameObject("ResourceNodes").transform;
@@ -417,13 +488,32 @@ namespace RTS.EditorTools
             {
                 cam.transform.position = new Vector3(0f, 22f, -20f);
                 cam.transform.rotation = Quaternion.Euler(50f, 0f, 0f);
+                if (cam.GetComponent<RtsCameraController>() == null)
+                {
+                    cam.gameObject.AddComponent<RtsCameraController>();
+                }
             }
 
             EditorSceneManager.SaveScene(scene, ScenePath);
+            EnsureSceneInBuildSettings(ScenePath);
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Selection.activeGameObject = tcGo;
             Debug.Log($"Test scene built at {ScenePath}. Press Play.");
+        }
+
+        private static void EnsureSceneInBuildSettings(string scenePath)
+        {
+            var existing = EditorBuildSettings.scenes;
+            for (int i = 0; i < existing.Length; i++)
+            {
+                if (existing[i].path == scenePath) return;
+            }
+
+            var updated = new EditorBuildSettingsScene[existing.Length + 1];
+            for (int i = 0; i < existing.Length; i++) updated[i] = existing[i];
+            updated[existing.Length] = new EditorBuildSettingsScene(scenePath, true);
+            EditorBuildSettings.scenes = updated;
         }
 
         private static GameObject BuildMilitaryBuildingPrefab(
@@ -473,13 +563,21 @@ namespace RTS.EditorTools
             int dmg,
             float speed,
             float attackRange,
+            float attackCooldown,
+            float aggroRange,
             float trainTime,
             int workerCost,
             int popCost,
             Vector3 scale,
             ResourceCost cost,
             Color fallbackColor,
-            UnitCounterModifier[] counters)
+            UnitCounterModifier[] counters,
+            bool isRanged = false,
+            GameObject projectilePrefab = null,
+            float projectileSpeed = 18f,
+            float projectileArcHeight = 1.5f,
+            float splashRadius = 0f,
+            float buildingDamageMultiplier = 1f)
         {
             var data = LoadOrCreate<UnitData>($"{DataDir}/{unitName}.asset");
             data.UnitName = unitName;
@@ -487,6 +585,15 @@ namespace RTS.EditorTools
             data.MaxHealth = hp;
             data.Damage = dmg;
             data.Speed = speed;
+            data.AttackRange = attackRange;
+            data.AttackCooldown = attackCooldown;
+            data.AggroRange = aggroRange;
+            data.SplashRadius = splashRadius;
+            data.BuildingDamageMultiplier = buildingDamageMultiplier;
+            data.IsRanged = isRanged;
+            data.ProjectilePrefab = projectilePrefab;
+            data.ProjectileSpeed = projectileSpeed;
+            data.ProjectileArcHeight = projectileArcHeight;
             data.TrainTime = trainTime;
             data.WorkerCost = workerCost;
             data.PopulationCost = popCost;
@@ -499,14 +606,150 @@ namespace RTS.EditorTools
             capsule.transform.localScale = scale;
             ApplyMaterial(capsule, unitName, fallbackColor);
             var ctrl = capsule.AddComponent<UnitController>();
-            var ctrlSo = new SerializedObject(ctrl);
-            ctrlSo.FindProperty("attackRange").floatValue = attackRange;
-            ctrlSo.ApplyModifiedPropertiesWithoutUndo();
+            ApplyUnitCombatFieldsToComponent(ctrl, data);
 
             data.Prefab = PrefabUtility.SaveAsPrefabAsset(capsule, $"{PrefabDir}/{unitName}.prefab");
             Object.DestroyImmediate(capsule);
             EditorUtility.SetDirty(data);
             return data;
+        }
+
+        private static void ApplyUnitCombatFieldsToComponent(UnitController ctrl, UnitData data)
+        {
+            var so = new SerializedObject(ctrl);
+            so.FindProperty("unitData").objectReferenceValue = data;
+            so.FindProperty("damage").intValue = data.Damage;
+            so.FindProperty("moveSpeed").floatValue = data.Speed;
+            so.FindProperty("attackRange").floatValue = data.AttackRange;
+            so.FindProperty("attackCooldown").floatValue = data.AttackCooldown;
+            so.FindProperty("aggroRange").floatValue = data.AggroRange;
+            so.FindProperty("splashRadius").floatValue = data.SplashRadius;
+            so.FindProperty("buildingDamageMultiplier").floatValue = data.BuildingDamageMultiplier;
+            so.FindProperty("isRanged").boolValue = data.IsRanged;
+            so.FindProperty("projectilePrefab").objectReferenceValue = data.ProjectilePrefab;
+            so.FindProperty("projectileSpeed").floatValue = data.ProjectileSpeed;
+            so.FindProperty("projectileArcHeight").floatValue = data.ProjectileArcHeight;
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static GameObject BuildProjectilePrefab(
+            string prefabName,
+            PrimitiveType shape,
+            Vector3 meshScale,
+            Vector3 meshLocalEuler,
+            Color fallbackColor,
+            float speed,
+            float arcHeight,
+            bool spinInFlight,
+            bool homeOntoTarget)
+        {
+            var root = new GameObject(prefabName);
+            var visual = GameObject.CreatePrimitive(shape);
+            visual.name = "Visual";
+            Object.DestroyImmediate(visual.GetComponent<Collider>()); // projectiles must not collide physically
+            visual.transform.SetParent(root.transform, false);
+            visual.transform.localRotation = Quaternion.Euler(meshLocalEuler);
+            visual.transform.localScale = meshScale;
+            ApplyMaterial(visual, prefabName, fallbackColor);
+
+            var proj = root.AddComponent<Projectile>();
+            var so = new SerializedObject(proj);
+            so.FindProperty("speed").floatValue = speed;
+            so.FindProperty("arcHeight").floatValue = arcHeight;
+            so.FindProperty("spinInFlight").boolValue = spinInFlight;
+            so.FindProperty("homeOntoMovingTarget").boolValue = homeOntoTarget;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var prefab = PrefabUtility.SaveAsPrefabAsset(root, $"{ProjectileDir}/{prefabName}.prefab");
+            Object.DestroyImmediate(root);
+            return prefab;
+        }
+
+        private static GameObject BuildTestDummyPrefab()
+        {
+            var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            body.name = "TestDummy";
+            ApplyMaterial(body, "TestDummy", fallbackColor: new Color(0.85f, 0.20f, 0.20f));
+
+            // Horizontal crossbar arms so the training dummy is unmistakable on the field
+            var arms = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            arms.name = "Crossbar";
+            Object.DestroyImmediate(arms.GetComponent<Collider>());
+            arms.transform.SetParent(body.transform, false);
+            arms.transform.localPosition = new Vector3(0f, 0.25f, 0f);
+            arms.transform.localScale = new Vector3(1.7f, 0.18f, 0.18f);
+            ApplyMaterial(arms, "TestDummy", fallbackColor: new Color(0.85f, 0.20f, 0.20f));
+
+            var dummy = body.AddComponent<CombatTestDummy>();
+            var so = new SerializedObject(dummy);
+            so.FindProperty("ownerPlayerId").intValue = 1;
+            so.FindProperty("maxHealth").intValue = 500;
+            so.FindProperty("currentHealth").intValue = 500;
+            so.FindProperty("dummyLabel").stringValue = "Test Dummy";
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var prefab = PrefabUtility.SaveAsPrefabAsset(body, $"{PrefabDir}/TestDummy.prefab");
+            Object.DestroyImmediate(body);
+            return prefab;
+        }
+
+        private static void SpawnSceneDummy(
+            GameObject dummyPrefab,
+            Transform parent,
+            string name,
+            Vector3 position,
+            int hp,
+            bool actAsUnit = false,
+            UnitType unitType = UnitType.Swordsman)
+        {
+            var go = (GameObject)PrefabUtility.InstantiatePrefab(dummyPrefab);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.position = position;
+
+            var dummy = go.GetComponent<CombatTestDummy>();
+            var so = new SerializedObject(dummy);
+            so.FindProperty("ownerPlayerId").intValue = 1;
+            so.FindProperty("maxHealth").intValue = hp;
+            so.FindProperty("currentHealth").intValue = hp;
+            so.FindProperty("dummyLabel").stringValue = actAsUnit ? $"Dummy ({unitType})" : "Test Dummy";
+            so.FindProperty("simulateUnitType").boolValue = actAsUnit;
+            so.FindProperty("simulatedUnitType").enumValueIndex = (int)unitType;
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static GameObject BuildPrebuiltTownCenterPrefab(
+            string prefabName,
+            BuildingData data,
+            int playerId,
+            string materialName,
+            Color? fallbackColor)
+        {
+            var primitive = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            primitive.name = prefabName;
+            primitive.transform.position = new Vector3(0f, 1.5f, 0f);
+            primitive.transform.localScale = new Vector3(3f, 3f, 3f);
+            ApplyMaterial(primitive, materialName, fallbackColor);
+            var ctrl = primitive.AddComponent<BuildingController>();
+
+            var spawn = new GameObject("SpawnPoint").transform;
+            spawn.SetParent(primitive.transform, true);
+            spawn.position = new Vector3(0f, 1f, -5f);
+
+            var so = new SerializedObject(ctrl);
+            so.FindProperty("spawnPoint").objectReferenceValue = spawn;
+            so.FindProperty("buildingData").objectReferenceValue = data;
+            so.FindProperty("economy").objectReferenceValue = null;
+            so.FindProperty("maxHealth").intValue = data.MaxHealth;
+            so.FindProperty("currentHealth").intValue = data.MaxHealth;
+            so.FindProperty("ownerPlayerId").intValue = playerId;
+            so.FindProperty("isConstructed").boolValue = true;
+            so.FindProperty("constructionProgress").floatValue = 1f;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var prefab = PrefabUtility.SaveAsPrefabAsset(primitive, $"{PrefabDir}/{prefabName}.prefab");
+            Object.DestroyImmediate(primitive);
+            return prefab;
         }
 
         private static GameObject BuildVeinPrefab(

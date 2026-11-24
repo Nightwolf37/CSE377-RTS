@@ -1,9 +1,13 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using RTS.Buildings;
+using RTS.Combat;
 using RTS.Construction;
+using RTS.Core;
 using RTS.Data;
 using RTS.Economy;
+using RTS.Entities;
 using RTS.Input;
 using RTS.Pathfinding;
 using RTS.Units;
@@ -30,27 +34,103 @@ namespace RTS.DebugTools
     {
         [SerializeField] private PlayerEconomy economy;
         [SerializeField] private BuildingController townCenter;
+        [SerializeField] private BuildingController enemyTownCenter;
+        [SerializeField] private BuildingData townCenterData;
         [SerializeField] private UnitData workerData;
+        [SerializeField] private UnitData enemyRaiderData;
         [SerializeField] private BuildingData houseData;
         [SerializeField] private BuildingData farmData;
         [SerializeField] private BuildingData barracksData;
         [SerializeField] private BuildingData stablesData;
         [SerializeField] private BuildingData engineerData;
+        [SerializeField] private GameObject testDummyPrefab;
         [SerializeField] private UnitSelection unitSelection;
         [SerializeField] private Camera mainCamera;
 
+#if UNITY_EDITOR
+        private void Reset()
+        {
+            AutoAssignReferencesInEditor();
+        }
+
+        [ContextMenu("Auto-Assign Data Files & Scene References")]
+        private void AutoAssignReferencesInEditor()
+        {
+            if (economy == null) economy = FindFirstObjectByType<PlayerEconomy>();
+            if (unitSelection == null) unitSelection = FindFirstObjectByType<UnitSelection>();
+            if (mainCamera == null) mainCamera = Camera.main;
+
+            if (townCenterData == null) townCenterData = UnityEditor.AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/TownCenter_T1.asset");
+            if (workerData == null) workerData = UnityEditor.AssetDatabase.LoadAssetAtPath<UnitData>("Assets/Data/Worker.asset");
+            if (enemyRaiderData == null) enemyRaiderData = UnityEditor.AssetDatabase.LoadAssetAtPath<UnitData>("Assets/Data/Swordsman.asset");
+            if (houseData == null) houseData = UnityEditor.AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/House.asset");
+            if (farmData == null) farmData = UnityEditor.AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Farm.asset");
+            if (barracksData == null) barracksData = UnityEditor.AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Barracks.asset");
+            if (stablesData == null) stablesData = UnityEditor.AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Stables.asset");
+            if (engineerData == null) engineerData = UnityEditor.AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Engineer.asset");
+            if (testDummyPrefab == null) testDummyPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/TestDummy.prefab");
+
+            foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
+            {
+                if (b == null) continue;
+                if (townCenter == null && (b.name == "TownCenter" || (b.BuildingType == BuildingType.TownCenter && b.BelongsTo(0))))
+                    townCenter = b;
+                else if (enemyTownCenter == null && (b.name == "EnemyTownCenter" || (b.BuildingType == BuildingType.TownCenter && b.IsEnemyOf(0))))
+                    enemyTownCenter = b;
+            }
+
+            UnityEditor.EditorUtility.SetDirty(this);
+        }
+#endif
+
         private BuildingPlacer buildingPlacer;
+        private FormationPreview formationPreview;
+        private RtsCameraController cameraController;
         private BuildingController selectedMilitaryBuilding;
         private Vector2 panelScrollPos;
         private static readonly Rect PanelRect = new Rect(10, 10, 440, 740);
         private string lastMessage = "";
         private GameObject runtimeFarmTemplate;
+        private bool hideMatchEndOverlay = false;
+        private Texture2D darkOverlayTexture;
+
+        // RMB-drag formation state (front-to-back per-type ranks + mouse-wheel line width)
+        private const float RmbDragThresholdPx = 12f;
+        private static readonly UnitType[] FormationTypeOrder =
+        {
+            UnitType.Swordsman,
+            UnitType.Spearman,
+            UnitType.Cavalry,
+            UnitType.Archer,
+            UnitType.Catapult,
+            UnitType.Trebuchet,
+            UnitType.Worker
+        };
+
+        private bool isRmbDown = false;
+        private bool isRmbDraggingFormation = false;
+        private Vector2 rmbStartScreen;
+        private Vector2 rmbCurrentScreen;
+        private Vector3 rmbAnchorWorld;
+        private Vector3 rmbFacingDir = Vector3.forward;
+        private int formationLineWidth = 5;
+        private int currentFormationMaxWidth = 1;
+        private readonly List<UnitController> formationOrderedUnits = new List<UnitController>();
+        private readonly List<Vector3> formationPreviewSlots = new List<Vector3>();
 
         private void Start()
         {
             if (unitSelection == null) unitSelection = FindFirstObjectByType<UnitSelection>();
             if (mainCamera == null) mainCamera = Camera.main;
             if (unitSelection != null) unitSelection.BlockedRect = PanelRect;
+
+            // Ensure RTS camera controller is attached and ignores scroll/drag over the debug panel
+            if (mainCamera != null)
+            {
+                cameraController = mainCamera.GetComponent<RtsCameraController>();
+                if (cameraController == null) cameraController = mainCamera.gameObject.AddComponent<RtsCameraController>();
+                cameraController.BlockedRect = PanelRect;
+            }
 
             EnsureFarmData();
 
@@ -62,11 +142,52 @@ namespace RTS.DebugTools
 
             BuildingQueueManager.GetOrCreate();
             PathfindingManager.GetOrCreate();
+            MatchManager.GetOrCreate();
+
+            darkOverlayTexture = new Texture2D(1, 1);
+            darkOverlayTexture.SetPixel(0, 0, new Color(0f, 0f, 0f, 0.62f));
+            darkOverlayTexture.Apply();
+
+            if (economy == null) economy = FindFirstObjectByType<PlayerEconomy>();
+
+            if (townCenter == null || enemyTownCenter == null)
+            {
+                foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
+                {
+                    if (b == null) continue;
+                    if (townCenter == null && (b.name == "TownCenter" || (b.BuildingType == BuildingType.TownCenter && b.BelongsTo(0))))
+                        townCenter = b;
+                    else if (enemyTownCenter == null && (b.name == "EnemyTownCenter" || (b.BuildingType == BuildingType.TownCenter && b.IsEnemyOf(0))))
+                        enemyTownCenter = b;
+                }
+            }
+
+            var resolvedTcData = townCenterData
+                ?? (townCenter != null ? townCenter.BuildingData : null)
+                ?? (enemyTownCenter != null ? enemyTownCenter.BuildingData : null);
+
+            // Ensure both starting Town Centers are fully constructed on their proper teams
+            if (townCenter != null && resolvedTcData != null &&
+                (!townCenter.IsConstructed || townCenter.BuildingData == null || !townCenter.BelongsTo(0)))
+            {
+                townCenter.Initialize(resolvedTcData, playerId: 0, ownerEconomy: economy, startConstructed: true);
+            }
+
+            if (enemyTownCenter != null && resolvedTcData != null &&
+                (!enemyTownCenter.IsConstructed || enemyTownCenter.BuildingData == null || !enemyTownCenter.IsEnemyOf(0)))
+            {
+                enemyTownCenter.Initialize(resolvedTcData, playerId: 1, ownerEconomy: null, startConstructed: true);
+            }
+
+            formationPreview = FindFirstObjectByType<FormationPreview>();
+            if (formationPreview == null)
+                formationPreview = new GameObject("FormationPreview").AddComponent<FormationPreview>();
         }
 
         private void OnDestroy()
         {
             if (runtimeFarmTemplate != null) Destroy(runtimeFarmTemplate);
+            if (darkOverlayTexture != null) Destroy(darkOverlayTexture);
         }
 
         /// <summary>
@@ -111,12 +232,13 @@ namespace RTS.DebugTools
 
             if (kb != null)
             {
-                if (kb.wKey.wasPressedThisFrame) TrainWorker();
+                // Camera uses W/A/S/D (pan) and Q/E (rotate); colliding debug hotkeys reassigned to Z/N/Y
+                if (kb.zKey.wasPressedThisFrame) TrainWorker();
                 if (kb.bKey.wasPressedThisFrame) StartBuildHouse();
                 if (kb.fKey.wasPressedThisFrame) StartBuildFarm();
                 if (kb.kKey.wasPressedThisFrame) StartBuildBarracks();
                 if (kb.lKey.wasPressedThisFrame) StartBuildStables();
-                if (kb.eKey.wasPressedThisFrame) StartBuildEngineer();
+                if (kb.nKey.wasPressedThisFrame) StartBuildEngineer();
                 if (kb.uKey.wasPressedThisFrame) Upgrade();
                 if (kb.vKey.wasPressedThisFrame) UpgradeSelectedMilitary();
                 if (kb.cKey.wasPressedThisFrame) CancelLast();
@@ -130,6 +252,7 @@ namespace RTS.DebugTools
                 if (kb.oKey.wasPressedThisFrame) AssignToNearestNode(ResourceType.Gold);
                 if (kb.gKey.wasPressedThisFrame) AssignToNearestFarm();
                 if (kb.jKey.wasPressedThisFrame) Unassign();
+                if (kb.yKey.wasPressedThisFrame) SpawnTestDummy(asCavalry: false);
                 if (kb.tKey.wasPressedThisFrame) ToggleSpeed();
 
                 // Cancel building placement with ESC
@@ -143,6 +266,8 @@ namespace RTS.DebugTools
             // Handle placement confirmation
             if (mouse != null && buildingPlacer != null && buildingPlacer.IsPlacing)
             {
+                CancelFormationDrag();
+
                 // Stop the unit-selection system from reacting to the confirming click
                 if (unitSelection != null) unitSelection.IsPlacingBuilding = true;
 
@@ -164,12 +289,9 @@ namespace RTS.DebugTools
                     TrySelectMilitaryBuilding(mouse.position.ReadValue());
                 }
 
-                if (mouse != null && mouse.rightButton.wasPressedThisFrame)
+                if (mouse != null)
                 {
-                    if (unitSelection != null && !unitSelection.IsPointerBlocked(mouse.position.ReadValue()))
-                    {
-                        RightClickCommand(mouse.position.ReadValue());
-                    }
+                    HandleRightMouseCommands(mouse);
                 }
             }
         }
@@ -228,7 +350,7 @@ namespace RTS.DebugTools
             if (!Physics.Raycast(mainCamera.ScreenPointToRay(screenPos), out RaycastHit hit, 500f)) return;
 
             var b = hit.collider.GetComponentInParent<BuildingController>();
-            if (b != null && b.IsAlive && b.IsConstructed && IsMilitaryBuilding(b))
+            if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(0) && IsMilitaryBuilding(b))
             {
                 selectedMilitaryBuilding = b;
                 lastMessage = $"Selected {b.BuildingData?.BuildingName ?? b.name}";
@@ -237,12 +359,12 @@ namespace RTS.DebugTools
 
         private BuildingController GetActiveMilitaryBuilding()
         {
-            if (selectedMilitaryBuilding != null && selectedMilitaryBuilding.IsAlive && selectedMilitaryBuilding.IsConstructed)
+            if (selectedMilitaryBuilding != null && selectedMilitaryBuilding.IsAlive && selectedMilitaryBuilding.IsConstructed && selectedMilitaryBuilding.BelongsTo(0))
                 return selectedMilitaryBuilding;
 
             foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
             {
-                if (b != null && b.IsAlive && b.IsConstructed && IsMilitaryBuilding(b))
+                if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(0) && IsMilitaryBuilding(b))
                 {
                     selectedMilitaryBuilding = b;
                     return b;
@@ -320,20 +442,45 @@ namespace RTS.DebugTools
             lastMessage = $"Time scale {Time.timeScale}x";
         }
 
-        private WorkerController GetSelectedWorker(out string error)
+        private List<WorkerController> GetSelectedWorkers(out string error)
         {
             error = null;
-            var selected = unitSelection != null ? unitSelection.Selected : null;
-            if (selected == null) { error = "No unit selected"; return null; }
-            if (selected is not WorkerController worker) { error = "Selected unit is not a worker"; return null; }
-            return worker;
+            var workers = new List<WorkerController>();
+            var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+            if (selected == null || selected.Count == 0) { error = "No unit selected"; return workers; }
+
+            for (int i = 0; i < selected.Count; i++)
+            {
+                if (selected[i] is WorkerController w) workers.Add(w);
+            }
+
+            if (workers.Count == 0) error = "No workers in selection";
+            return workers;
         }
 
         private void AssignToNearestNode(ResourceType resourceType)
         {
-            var worker = GetSelectedWorker(out string error);
-            if (worker == null) { lastMessage = error; return; }
+            var workers = GetSelectedWorkers(out string error);
+            if (workers.Count == 0) { lastMessage = error; return; }
 
+            int assigned = 0;
+            for (int i = 0; i < workers.Count; i++)
+            {
+                var worker = workers[i];
+                ResourceNode bestNode = FindBestNodeNear(worker.transform.position, resourceType);
+                if (bestNode != null && worker.AssignToNode(bestNode))
+                {
+                    assigned++;
+                }
+            }
+
+            lastMessage = assigned > 0
+                ? $"Assigned {assigned} worker(s) to {resourceType}"
+                : $"No {resourceType} node with a free slot";
+        }
+
+        private static ResourceNode FindBestNodeNear(Vector3 anchorPos, ResourceType resourceType)
+        {
             ResourceNode bestNode = null;
             float bestDist = float.MaxValue;
 
@@ -341,109 +488,528 @@ namespace RTS.DebugTools
             {
                 if (node.IsDepleted || !node.HasAvailableSlots) continue;
                 if (node.ResourceType != resourceType) continue;
-                float dist = (node.transform.position - worker.transform.position).sqrMagnitude;
+                float dist = (node.transform.position - anchorPos).sqrMagnitude;
                 if (dist < bestDist) { bestDist = dist; bestNode = node; }
             }
-
-            if (bestNode == null) { lastMessage = $"No {resourceType} node with a free slot"; return; }
-
-            worker.AssignToNode(bestNode);
-            lastMessage = $"Worker assigned to {bestNode.name}";
+            return bestNode;
         }
 
         private void AssignToNearestFarm()
         {
-            var worker = GetSelectedWorker(out string error);
-            if (worker == null) { lastMessage = error; return; }
+            var workers = GetSelectedWorkers(out string error);
+            if (workers.Count == 0) { lastMessage = error; return; }
 
-            FarmController bestFarm = null;
-            float bestDist = float.MaxValue;
-
-            foreach (var farm in FindObjectsByType<FarmController>(FindObjectsSortMode.None))
+            int assigned = 0;
+            for (int i = 0; i < workers.Count; i++)
             {
-                if (!farm.IsOperational || !farm.HasAvailableSlots) continue;
-                float dist = (farm.transform.position - worker.transform.position).sqrMagnitude;
-                if (dist < bestDist) { bestDist = dist; bestFarm = farm; }
+                var worker = workers[i];
+                FarmController bestFarm = null;
+                float bestDist = float.MaxValue;
+
+                foreach (var farm in FindObjectsByType<FarmController>(FindObjectsSortMode.None))
+                {
+                    if (!farm.IsOperational || !farm.HasAvailableSlots) continue;
+                    float dist = (farm.transform.position - worker.transform.position).sqrMagnitude;
+                    if (dist < bestDist) { bestDist = dist; bestFarm = farm; }
+                }
+
+                if (bestFarm != null && worker.AssignToFarm(bestFarm)) assigned++;
             }
 
-            if (bestFarm == null) { lastMessage = "No constructed farm with a free slot"; return; }
-
-            lastMessage = worker.AssignToFarm(bestFarm)
-                ? $"Worker assigned to {bestFarm.name}"
-                : $"{bestFarm.name} is unreachable or full";
+            lastMessage = assigned > 0
+                ? $"Assigned {assigned} worker(s) to farms"
+                : "No constructed farm with a free slot";
         }
 
         private void Unassign()
         {
-            var worker = unitSelection?.Selected;
-            if (worker == null) return;
-            if (worker is WorkerController wc) wc.UnassignFromNode();
-            lastMessage = "Worker unassigned";
+            var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+            if (selected == null || selected.Count == 0) return;
+
+            for (int i = 0; i < selected.Count; i++)
+            {
+                var u = selected[i];
+                if (u is WorkerController wc) wc.UnassignFromNode();
+                else { u.ClearCombatTarget(); u.StopMovement(); }
+            }
+            lastMessage = $"Stopped / unassigned {selected.Count} unit(s)";
+        }
+
+        private void SpawnTestDummy(bool asCavalry)
+        {
+            Vector3 desired = new Vector3(Random.Range(-6f, 6f), 1f, Random.Range(9f, 13f));
+            Vector3 spawnPos = PathfindingManager.GetOrCreate().GetSafeSpawnPosition(desired, 0.6f);
+
+            GameObject go;
+            if (testDummyPrefab != null)
+            {
+                go = Instantiate(testDummyPrefab, spawnPos, Quaternion.identity);
+            }
+            else
+            {
+                go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                go.transform.position = spawnPos;
+                var rend = go.GetComponent<Renderer>();
+                if (rend != null) rend.material.color = new Color(0.85f, 0.2f, 0.2f);
+                go.AddComponent<CombatTestDummy>();
+            }
+
+            var dummy = go.GetComponent<CombatTestDummy>();
+            if (dummy != null)
+            {
+                string label = asCavalry ? "Dummy (Cavalry)" : "Test Dummy";
+                dummy.Configure(label, 500, teamPlayerId: 1, actAsUnit: asCavalry, unitType: UnitType.Cavalry);
+                go.name = asCavalry ? $"TestDummy_Cavalry_{go.GetInstanceID()}" : $"TestDummy_{go.GetInstanceID()}";
+            }
+
+            lastMessage = asCavalry ? "Spawned Cavalry Test Dummy (3x Spearman DMG)" : "Spawned Test Dummy";
+        }
+
+        private void SpawnEnemyRaiders(int count)
+        {
+            if (townCenter == null || !townCenter.IsAlive) { lastMessage = "No player Town Center to raid"; return; }
+
+            var pf = PathfindingManager.GetOrCreate();
+            int spawned = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 desired = townCenter.transform.position + new Vector3(-3f + i * 3f, 0f, 10f);
+                desired.y = 1f;
+                Vector3 spawnPos = pf.GetSafeSpawnPosition(desired, 0.55f);
+
+                GameObject go;
+                if (enemyRaiderData != null && enemyRaiderData.Prefab != null)
+                {
+                    go = Instantiate(enemyRaiderData.Prefab, spawnPos, Quaternion.identity);
+                }
+                else
+                {
+                    go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                    go.transform.position = spawnPos;
+                    go.AddComponent<UnitController>();
+                }
+
+                go.name = $"EnemyRaider_{go.GetInstanceID()}";
+                var rend = go.GetComponentInChildren<Renderer>();
+                if (rend != null) rend.material.color = new Color(0.85f, 0.12f, 0.12f);
+
+                var unit = go.GetComponent<UnitController>();
+                if (unit != null)
+                {
+                    if (enemyRaiderData != null)
+                    {
+                        unit.Initialize(enemyRaiderData, playerId: 1);
+                    }
+                    else
+                    {
+                        unit.Initialize(120, playerId: 1);
+                    }
+                    unit.AttackTarget(townCenter);
+                    spawned++;
+                }
+            }
+
+            lastMessage = $"Spawned {spawned} enemy raiders attacking your Town Center!";
+        }
+
+        private void DamageTownCenterForTest(BuildingController targetTc, int amount, string label)
+        {
+            if (targetTc == null || !targetTc.IsAlive)
+            {
+                lastMessage = $"{label} is already destroyed";
+                return;
+            }
+            targetTc.TakeDamage(amount);
+            lastMessage = $"Dealt {amount} damage to {label} (HP {targetTc.CurrentHealth}/{targetTc.MaxHealth})";
         }
 
         private void RightClickCommand(Vector2 screenPos)
         {
-            var unit = unitSelection != null ? unitSelection.Selected : null;
-            if (unit == null) return;
+            var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+            if (selected == null || selected.Count == 0) return;
 
             if (mainCamera == null) return;
             if (!Physics.Raycast(mainCamera.ScreenPointToRay(screenPos), out RaycastHit hit, 500f)) return;
 
-            // Right-click a building: build/upgrade it if it needs workers, or farm it if it's a constructed Farm
+            // 1. Right-click any enemy entity: ALL selected units attack it!
+            var enemyEntity = hit.collider.GetComponentInParent<RtsEntity>();
+            if (enemyEntity != null && enemyEntity.IsAlive && enemyEntity.IsEnemyOf(selected[0].OwnerPlayerId))
+            {
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    selected[i].AttackTarget(enemyEntity);
+                }
+                lastMessage = selected.Count == 1
+                    ? $"{selected[0].name} attacking {enemyEntity.name}"
+                    : $"{selected.Count} units attacking {enemyEntity.name}";
+                return;
+            }
+
+            // 2. Right-click a friendly building: workers build/upgrade it, or farm it if it's a constructed Farm
             var site = hit.collider.GetComponentInParent<BuildingController>();
-            if (site != null && unit is WorkerController builder)
+            if (site != null && site.BelongsTo(selected[0].OwnerPlayerId))
             {
                 if (site.NeedsBuilderWork)
                 {
-                    if (builder.AssignToBuild(site))
+                    int sent = 0;
+                    for (int i = 0; i < selected.Count; i++)
                     {
-                        lastMessage = site.IsUpgrading ? "Worker sent to upgrade building" : "Worker sent to build";
+                        if (selected[i] is WorkerController b && b.AssignToBuild(site)) sent++;
                     }
-                    else
+                    if (sent > 0)
+                    {
+                        lastMessage = site.IsUpgrading
+                            ? $"{sent} worker(s) sent to upgrade building"
+                            : $"{sent} worker(s) sent to build";
+                        return;
+                    }
+
+                    bool anyWorker = HasAnyWorker(selected);
+                    if (anyWorker)
                     {
                         var q = BuildingQueueManager.Instance;
                         bool unreachable = q != null && q.IsBuildingUnreachable(site);
                         lastMessage = unreachable
                             ? "Cannot build: site is unreachable!"
                             : "That building already has 4 workers (or is unreachable)";
+                        return;
                     }
-                    return;
                 }
 
                 var farm = site.GetComponent<FarmController>();
-                if (farm != null)
+                if (farm != null && farm.IsOperational && HasAnyWorker(selected))
                 {
-                    if (builder.AssignToFarm(farm))
+                    int sent = 0;
+                    for (int i = 0; i < selected.Count; i++)
                     {
-                        lastMessage = $"Worker assigned to {farm.name} ({farm.AssignedCount}/{farm.MaxWorkers})";
+                        if (selected[i] is WorkerController f && f.AssignToFarm(farm)) sent++;
                     }
-                    else
-                    {
-                        lastMessage = !farm.HasAvailableSlots
+                    lastMessage = sent > 0
+                        ? $"{sent} worker(s) assigned to {farm.name} ({farm.AssignedCount}/{farm.MaxWorkers})"
+                        : (!farm.HasAvailableSlots
                             ? $"{farm.name} already has {farm.MaxWorkers} workers"
-                            : $"Cannot farm: {farm.name} is unreachable!";
-                    }
+                            : $"Cannot farm: {farm.name} is unreachable!");
                     return;
                 }
             }
 
+            // 3. Right-click a resource node (Tree / Iron Vein / Gold Vein)
             var node = hit.collider.GetComponentInParent<ResourceNode>();
-            if (node != null && unit is WorkerController worker)
+            if (node != null && HasAnyWorker(selected))
             {
-                lastMessage = worker.AssignToNode(node)
-                    ? $"Worker gathering {node.ResourceType} at {node.name}"
+                int sent = 0;
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    if (selected[i] is not WorkerController w) continue;
+
+                    // Try clicked node first; for extra workers on 1-slot trees, spread to nearest free trees around it!
+                    if (w.AssignToNode(node))
+                    {
+                        sent++;
+                    }
+                    else if (node.ResourceType == ResourceType.Wood)
+                    {
+                        var nearbyTree = FindBestNodeNear(node.transform.position, ResourceType.Wood);
+                        if (nearbyTree != null && w.AssignToNode(nearbyTree)) sent++;
+                    }
+                }
+                lastMessage = sent > 0
+                    ? $"{sent} worker(s) gathering {node.ResourceType}"
                     : $"{node.name} has no free slot (or is depleted)";
+                return;
             }
-            else
+
+            // 4. Right-click ground: move single unit directly, or arrange group in a neat formation!
+            MoveUnitsInFormation(selected, hit.point);
+            lastMessage = selected.Count == 1 ? "Moving" : $"Moving {selected.Count} units";
+        }
+
+        private static bool HasAnyWorker(IReadOnlyList<UnitController> units)
+        {
+            for (int i = 0; i < units.Count; i++)
+                if (units[i] is WorkerController) return true;
+            return false;
+        }
+
+        private void HandleRightMouseCommands(Mouse mouse)
+        {
+            Vector2 screenPos = mouse.position.ReadValue();
+
+            if (mouse.rightButton.wasPressedThisFrame)
             {
-                unit.MoveTo(hit.point);
-                lastMessage = "Moving";
+                if (unitSelection == null || unitSelection.SelectedCount == 0 || unitSelection.IsPointerBlocked(screenPos))
+                {
+                    CancelFormationDrag();
+                    return;
+                }
+
+                if (TryRaycastGroundPlane(screenPos, out Vector3 anchor))
+                {
+                    isRmbDown = true;
+                    isRmbDraggingFormation = false;
+                    rmbStartScreen = screenPos;
+                    rmbAnchorWorld = anchor;
+                }
+            }
+
+            if (isRmbDown && mouse.rightButton.isPressed)
+            {
+                var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+                if (selected == null || selected.Count == 0)
+                {
+                    CancelFormationDrag();
+                    return;
+                }
+
+                rmbCurrentScreen = screenPos;
+
+                if (!isRmbDraggingFormation && (screenPos - rmbStartScreen).sqrMagnitude >= RmbDragThresholdPx * RmbDragThresholdPx)
+                {
+                    isRmbDraggingFormation = true;
+                    if (cameraController != null) cameraController.BlockZoom = true;
+                }
+
+                if (isRmbDraggingFormation)
+                {
+                    // Mouse wheel resizes the line width (units per row) while holding RMB
+                    currentFormationMaxWidth = GetMaxUnitTypeGroupSize(selected);
+                    int effectiveWidth = Mathf.Clamp(formationLineWidth, 1, currentFormationMaxWidth);
+
+                    float scrollY = mouse.scroll.ReadValue().y;
+                    if (Mathf.Abs(scrollY) > 0.01f)
+                    {
+                        int step = scrollY > 0f ? 1 : -1;
+                        formationLineWidth = Mathf.Clamp(effectiveWidth + step, 1, currentFormationMaxWidth);
+                        effectiveWidth = formationLineWidth;
+                    }
+
+                    if (TryRaycastGroundPlane(screenPos, out Vector3 currentWorld))
+                    {
+                        Vector3 dragVec = currentWorld - rmbAnchorWorld;
+                        dragVec.y = 0f;
+                        float dragLen = dragVec.magnitude;
+                        rmbFacingDir = dragLen > 0.05f ? dragVec / dragLen : Vector3.forward;
+
+                        ComputeFormationSlots(selected, rmbAnchorWorld, rmbFacingDir, effectiveWidth, formationOrderedUnits, formationPreviewSlots);
+                        formationPreview?.Show(formationPreviewSlots, rmbAnchorWorld, rmbFacingDir, Mathf.Max(1.8f, dragLen));
+                    }
+                }
+            }
+
+            if (isRmbDown && mouse.rightButton.wasReleasedThisFrame)
+            {
+                if (isRmbDraggingFormation)
+                {
+                    // Commit the exact previewed per-type formation & facing direction!
+                    var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+                    if (selected != null && selected.Count > 0)
+                    {
+                        int effectiveWidth = Mathf.Clamp(formationLineWidth, 1, GetMaxUnitTypeGroupSize(selected));
+                        ComputeFormationSlots(selected, rmbAnchorWorld, rmbFacingDir, effectiveWidth, formationOrderedUnits, formationPreviewSlots);
+                        for (int i = 0; i < formationOrderedUnits.Count && i < formationPreviewSlots.Count; i++)
+                        {
+                            formationOrderedUnits[i].MoveTo(formationPreviewSlots[i], rmbFacingDir);
+                        }
+                        lastMessage = formationOrderedUnits.Count == 1
+                            ? "Moving & facing direction"
+                            : $"Moving {formationOrderedUnits.Count} units in formation (line width {effectiveWidth})";
+                    }
+                    CancelFormationDrag();
+                }
+                else
+                {
+                    // Short right-click without drag -> normal context command (attack / gather / build / move)
+                    CancelFormationDrag();
+                    if (unitSelection != null && !unitSelection.IsPointerBlocked(screenPos))
+                    {
+                        RightClickCommand(screenPos);
+                    }
+                }
+            }
+        }
+
+        private void CancelFormationDrag()
+        {
+            isRmbDown = false;
+            isRmbDraggingFormation = false;
+            if (cameraController != null) cameraController.BlockZoom = false;
+            formationPreview?.Hide();
+        }
+
+        private bool TryRaycastGroundPlane(Vector2 screenPos, out Vector3 groundPoint)
+        {
+            groundPoint = Vector3.zero;
+            if (mainCamera == null) return false;
+            Ray ray = mainCamera.ScreenPointToRay(screenPos);
+            if (new Plane(Vector3.up, Vector3.zero).Raycast(ray, out float dist))
+            {
+                groundPoint = ray.GetPoint(dist);
+                return true;
+            }
+            return false;
+        }
+
+        private void MoveUnitsInFormation(IReadOnlyList<UnitController> units, Vector3 center)
+        {
+            int count = units.Count;
+            if (count == 1)
+            {
+                units[0].MoveTo(center);
+                return;
+            }
+
+            Vector3 centroid = Vector3.zero;
+            for (int i = 0; i < count; i++) centroid += units[i].transform.position;
+            centroid /= count;
+
+            Vector3 forward = center - centroid;
+            forward.y = 0f;
+            forward = forward.sqrMagnitude > 0.01f ? forward.normalized : Vector3.forward;
+
+            int effectiveWidth = Mathf.Clamp(formationLineWidth, 1, GetMaxUnitTypeGroupSize(units));
+            var ordered = new List<UnitController>(count);
+            var slots = new List<Vector3>(count);
+            ComputeFormationSlots(units, center, forward, effectiveWidth, ordered, slots);
+
+            for (int i = 0; i < ordered.Count && i < slots.Count; i++)
+            {
+                ordered[i].MoveTo(slots[i], forward);
+            }
+        }
+
+        private static int GetMaxUnitTypeGroupSize(IReadOnlyList<UnitController> units)
+        {
+            var counts = new Dictionary<UnitType, int>();
+            int max = 1;
+            for (int i = 0; i < units.Count; i++)
+            {
+                var u = units[i];
+                if (u == null || !u.IsAlive) continue;
+                int c = counts.TryGetValue(u.UnitType, out int existing) ? existing + 1 : 1;
+                counts[u.UnitType] = c;
+                if (c > max) max = c;
+            }
+            return max;
+        }
+
+        /// <summary>
+        /// Places each unit type in its own dedicated rank(s) ordered front-to-back:
+        /// Swordsman -> Spearman -> Cavalry -> Archer -> Catapult -> Trebuchet (-> Worker).
+        /// Each type wraps into rows of at most <paramref name="maxUnitsPerLine"/> units.
+        /// </summary>
+        private static void ComputeFormationSlots(
+            IReadOnlyList<UnitController> units,
+            Vector3 center,
+            Vector3 facingDir,
+            int maxUnitsPerLine,
+            List<UnitController> outOrderedUnits,
+            List<Vector3> outSlots)
+        {
+            outOrderedUnits.Clear();
+            outSlots.Clear();
+
+            if (units == null || units.Count == 0) return;
+
+            // Group living selected units by UnitType
+            var groups = new Dictionary<UnitType, List<UnitController>>();
+            int aliveCount = 0;
+            UnitController singleAlive = null;
+            for (int i = 0; i < units.Count; i++)
+            {
+                var u = units[i];
+                if (u == null || !u.IsAlive) continue;
+                aliveCount++;
+                singleAlive = u;
+
+                if (!groups.TryGetValue(u.UnitType, out var list))
+                {
+                    list = new List<UnitController>();
+                    groups[u.UnitType] = list;
+                }
+                list.Add(u);
+            }
+
+            if (aliveCount == 0) return;
+
+            var pf = PathfindingManager.GetOrCreate();
+            if (aliveCount == 1)
+            {
+                outOrderedUnits.Add(singleAlive);
+                outSlots.Add(pf.GetSafeSpawnPosition(center, singleAlive.AgentRadius));
+                return;
+            }
+
+            Vector3 forward = facingDir;
+            forward.y = 0f;
+            forward = forward.sqrMagnitude > 1e-4f ? forward.normalized : Vector3.forward;
+            Vector3 right = new Vector3(forward.z, 0f, -forward.x);
+
+            int lineWidth = Mathf.Max(1, maxUnitsPerLine);
+
+            // Build rows in exact front-to-back unit-type order; each unit type starts its own row(s)
+            var rowUnitsList = new List<List<UnitController>>();
+            var rowDepthSpacings = new List<float>();
+
+            for (int tIdx = 0; tIdx < FormationTypeOrder.Length; tIdx++)
+            {
+                UnitType type = FormationTypeOrder[tIdx];
+                if (!groups.TryGetValue(type, out var typeUnits) || typeUnits.Count == 0) continue;
+
+                float depthSpacing = (type == UnitType.Catapult || type == UnitType.Trebuchet) ? 2.0f : 1.55f;
+                int rowsForType = Mathf.CeilToInt((float)typeUnits.Count / lineWidth);
+
+                for (int r = 0; r < rowsForType; r++)
+                {
+                    int start = r * lineWidth;
+                    int rowCount = Mathf.Min(lineWidth, typeUnits.Count - start);
+                    var row = new List<UnitController>(rowCount);
+                    for (int c = 0; c < rowCount; c++)
+                    {
+                        row.Add(typeUnits[start + c]);
+                    }
+                    rowUnitsList.Add(row);
+                    rowDepthSpacings.Add(depthSpacing);
+                }
+            }
+
+            // Compute cumulative front-to-back Z positions for every row and center the formation on `center`
+            int totalRows = rowUnitsList.Count;
+            var rowZOffsets = new float[totalRows];
+            float totalDepth = 0f;
+            for (int r = 1; r < totalRows; r++)
+            {
+                float gap = Mathf.Max(rowDepthSpacings[r - 1], rowDepthSpacings[r]);
+                totalDepth += gap;
+                rowZOffsets[r] = -totalDepth;
+            }
+            float depthCenterShift = totalDepth * 0.5f;
+
+            for (int r = 0; r < totalRows; r++)
+            {
+                var row = rowUnitsList[r];
+                int rowCount = row.Count;
+                UnitType rowType = row[0].UnitType;
+                float colSpacing = (rowType == UnitType.Catapult || rowType == UnitType.Trebuchet) ? 2.05f : 1.45f;
+                float zOff = rowZOffsets[r] + depthCenterShift;
+
+                for (int c = 0; c < rowCount; c++)
+                {
+                    float xOff = (c - (rowCount - 1) * 0.5f) * colSpacing;
+                    Vector3 rawSlot = center + right * xOff + forward * zOff;
+                    outOrderedUnits.Add(row[c]);
+                    outSlots.Add(pf.GetSafeSpawnPosition(rawSlot, row[c].AgentRadius));
+                }
             }
         }
 
         private void OnGUI()
         {
-            if (economy == null || townCenter == null) return;
+            if (economy == null)
+            {
+                DrawMatchEndOverlay();
+                return;
+            }
 
             GUILayout.BeginArea(PanelRect, GUI.skin.box);
             panelScrollPos = GUILayout.BeginScrollView(panelScrollPos);
@@ -455,20 +1021,27 @@ namespace RTS.DebugTools
 
             GUILayout.Space(8);
             GUILayout.Label("<b>Town Center</b>", Rich());
-            GUILayout.Label($"Tier {townCenter.CurrentTier}   HP {townCenter.CurrentHealth} / {townCenter.MaxHealth}");
-            GUILayout.Label(townCenter.IsUpgrading
-                ? $"Upgrading... {townCenter.UpgradeProgress:P0}"
-                : $"Queue: {townCenter.ProductionQueueCount}   Progress: {townCenter.ProductionProgress:P0}");
+            if (townCenter == null || !townCenter.IsAlive)
+            {
+                GUILayout.Label("<color=#FF4444>DESTROYED</color>", Rich());
+            }
+            else
+            {
+                GUILayout.Label($"Tier {townCenter.CurrentTier}   HP {townCenter.CurrentHealth} / {townCenter.MaxHealth}");
+                GUILayout.Label(townCenter.IsUpgrading
+                    ? $"Upgrading... {townCenter.UpgradeProgress:P0}"
+                    : $"Queue: {townCenter.ProductionQueueCount}   Progress: {townCenter.ProductionProgress:P0}");
 
-            GUILayout.Space(8);
-            if (GUILayout.Button("Train Worker (W) - 50 Food")) TrainWorker();
+                GUILayout.Space(8);
+                if (GUILayout.Button("Train Worker (Z) - 50 Food")) TrainWorker();
 
-            var target = townCenter.UpgradeTarget;
-            GUI.enabled = target != null;
-            if (GUILayout.Button(target != null ? $"Upgrade to T{target.Tier} (U): {target.Cost}" : "Fully upgraded")) Upgrade();
-            GUI.enabled = true;
+                var target = townCenter.UpgradeTarget;
+                GUI.enabled = target != null;
+                if (GUILayout.Button(target != null ? $"Upgrade to T{target.Tier} (U): {target.Cost}" : "Fully upgraded")) Upgrade();
+                GUI.enabled = true;
 
-            if (GUILayout.Button("Cancel last queued (C)")) CancelLast();
+                if (GUILayout.Button("Cancel last queued (C)")) CancelLast();
+            }
 
             GUILayout.Space(8);
             GUILayout.Label("<b>Building</b>", Rich());
@@ -482,8 +1055,8 @@ namespace RTS.DebugTools
                 ? "Build Stables (L) - 250 Wood, 150 Iron, 50 Gold"
                 : "Build Stables (L) - Requires TC T2")) StartBuildStables();
             if (GUILayout.Button(hasT2
-                ? "Build Engineer (E) - 300 Wood, 200 Iron, 100 Gold"
-                : "Build Engineer (E) - Requires TC T2")) StartBuildEngineer();
+                ? "Build Engineer (N) - 300 Wood, 200 Iron, 100 Gold"
+                : "Build Engineer (N) - Requires TC T2")) StartBuildEngineer();
             GUI.enabled = true;
 
             var activeMilitary = GetActiveMilitaryBuilding();
@@ -526,15 +1099,23 @@ namespace RTS.DebugTools
             }
 
             GUILayout.Space(8);
-            GUILayout.Label("<b>Worker Control</b>", Rich());
-            var sel = unitSelection != null ? unitSelection.Selected : null;
-            if (sel == null)
+            GUILayout.Label("<b>Unit Control</b>", Rich());
+            var selectedList = unitSelection != null ? unitSelection.SelectedUnits : null;
+            if (selectedList == null || selectedList.Count == 0)
             {
-                GUILayout.Label("None (left-click to select worker)");
+                GUILayout.Label("None (click, drag-box, Shift+click, or double-click)");
             }
-            else
+            else if (selectedList.Count == 1)
             {
+                var sel = selectedList[0];
+                string mode = sel.IsRanged ? "Ranged" : "Melee";
+                string splash = sel.SplashRadius > 0.05f ? $"  Splash {sel.SplashRadius:0.0}" : "";
                 GUILayout.Label($"Selected: {sel.name}   HP {sel.CurrentHealth}/{sel.MaxHealth}");
+                GUILayout.Label($"{mode}  DMG {sel.Damage}  Range {sel.AttackRange:0.0}  Aggro {sel.AggroRange:0.0}{splash}");
+                if (sel.HasCombatTarget)
+                {
+                    GUILayout.Label($"<color=#FF8866>Attacking: {sel.CurrentCombatTarget.name}</color>", Rich());
+                }
                 if (sel is WorkerController w)
                 {
                     GUILayout.Label($"Carrying {w.CarryingAmount} / {w.CarryCapacity} {w.CarryingType}");
@@ -544,9 +1125,14 @@ namespace RTS.DebugTools
                         GUILayout.Label($"{w.AssignedNode.ResourceType}: {w.AssignedNode.name} (Left: {w.AssignedNode.CurrentResources}, workers {w.AssignedNode.CurrentWorkerCount}/{w.AssignedNode.MaxWorkerSlots})");
                     else if (w.AssignedBuilding != null)
                         GUILayout.Label($"Building: {w.AssignedBuilding.name}");
-                    else
+                    else if (!w.HasCombatTarget)
                         GUILayout.Label(w.IsFree ? "Idle (wandering; free to build)" : "Busy");
                 }
+            }
+            else
+            {
+                GUILayout.Label($"<b>Selected: {selectedList.Count} units</b>", Rich());
+                GUILayout.Label(FormatSelectionSummary(selectedList));
             }
 
             GUILayout.Space(8);
@@ -554,11 +1140,29 @@ namespace RTS.DebugTools
             if (GUILayout.Button("Assign to nearest iron vein (I)")) AssignToNearestNode(ResourceType.Iron);
             if (GUILayout.Button("Assign to nearest gold vein (O)")) AssignToNearestNode(ResourceType.Gold);
             if (GUILayout.Button("Assign to nearest farm (G)")) AssignToNearestFarm();
-            if (GUILayout.Button("Unassign (J)")) Unassign();
+            if (GUILayout.Button("Unassign / Stop (J)")) Unassign();
+
+            GUILayout.Space(8);
+            GUILayout.Label("<b>Combat Test Dummies</b>", Rich());
+            if (GUILayout.Button("Spawn Test Dummy (Y)")) SpawnTestDummy(asCavalry: false);
+            if (GUILayout.Button("Spawn Cavalry Dummy (test Spearman 3x)")) SpawnTestDummy(asCavalry: true);
+
+            GUILayout.Space(8);
+            var matchMgr = MatchManager.Instance;
+            string matchStateStr = matchMgr != null ? matchMgr.State.ToString() : "Playing";
+            string enemyTcHp = (enemyTownCenter != null && enemyTownCenter.IsAlive)
+                ? $"{enemyTownCenter.CurrentHealth}/{enemyTownCenter.MaxHealth}"
+                : "DESTROYED";
+            GUILayout.Label($"<b>Win / Lose Testing</b>  ({matchStateStr})", Rich());
+            GUILayout.Label($"Enemy TC HP: {enemyTcHp}  (at z = +34)");
+            if (GUILayout.Button("Spawn 3 Enemy Raiders (attack your TC)")) SpawnEnemyRaiders(3);
+            if (GUILayout.Button("Damage Enemy TC (-500 HP)")) DamageTownCenterForTest(enemyTownCenter, 500, "Enemy Town Center");
+            if (GUILayout.Button("Damage My TC (-500 HP)")) DamageTownCenterForTest(townCenter, 500, "Your Town Center");
 
             GUILayout.Space(4);
-            GUILayout.Label("Right-click ground: move.  Right-click tree/vein/farm: gather.");
-            GUILayout.Label("T: toggle 5x speed   B: House   F: Farm");
+            GUILayout.Label("Camera: WASD pan, Q/E or Middle-Mouse drag rotate, Wheel zoom.");
+            GUILayout.Label("RMB-drag: rotate formation, Wheel while holding RMB: line width.");
+            GUILayout.Label("Right-click: move/attack/gather.  T: 5x speed");
 
             if (buildingPlacer != null && buildingPlacer.IsPlacing)
             {
@@ -575,6 +1179,78 @@ namespace RTS.DebugTools
             GUILayout.EndArea();
 
             DrawConstructionLabels();
+
+            if (isRmbDraggingFormation && Event.current.type == EventType.Repaint)
+            {
+                int shownWidth = Mathf.Clamp(formationLineWidth, 1, Mathf.Max(1, currentFormationMaxWidth));
+                float gx = rmbCurrentScreen.x + 16f;
+                float gy = Screen.height - rmbCurrentScreen.y - 26f;
+                GUI.Box(new Rect(gx, gy, 215f, 24f), $"Line width: {shownWidth}  (Scroll wheel)");
+            }
+
+            DrawMatchEndOverlay();
+        }
+
+        private void DrawMatchEndOverlay()
+        {
+            var mgr = MatchManager.Instance;
+            if (mgr == null || !mgr.IsMatchOver || hideMatchEndOverlay) return;
+
+            if (darkOverlayTexture != null)
+            {
+                GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), darkOverlayTexture);
+            }
+
+            const float w = 420f;
+            const float h = 230f;
+            Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+
+            GUILayout.BeginArea(box, GUI.skin.window);
+            GUILayout.FlexibleSpace();
+
+            var titleStyle = new GUIStyle(GUI.skin.label)
+            {
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 32,
+                fontStyle = FontStyle.Bold
+            };
+            var bodyStyle = new GUIStyle(GUI.skin.label)
+            {
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 15
+            };
+
+            bool isVictory = mgr.State == MatchState.Victory;
+            string titleColor = isVictory ? "#FFD700" : "#FF4444";
+            string titleText = isVictory ? "VICTORY!" : "DEFEAT!";
+
+            GUILayout.Label($"<color={titleColor}>{titleText}</color>", titleStyle);
+            GUILayout.Space(8);
+            GUILayout.Label(mgr.ResultReason, bodyStyle);
+
+            int totalSec = Mathf.FloorToInt(mgr.ElapsedMatchTime);
+            GUILayout.Label($"Match Time: {totalSec / 60:00}:{totalSec % 60:00}", bodyStyle);
+
+            GUILayout.Space(16);
+            GUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("Restart Match", GUILayout.Width(150f), GUILayout.Height(34f)))
+            {
+                mgr.RestartMatch();
+            }
+            GUILayout.Space(12);
+            if (GUILayout.Button("Continue Observing", GUILayout.Width(150f), GUILayout.Height(34f)))
+            {
+                hideMatchEndOverlay = true;
+                mgr.ResumeObserving();
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.FlexibleSpace();
+            GUILayout.EndArea();
         }
 
         // Progress + worker count (or prominent unreachable warning) above every building under construction
@@ -632,6 +1308,17 @@ namespace RTS.DebugTools
                             $"Farm  workers {farm.WorkingCount}/{farm.MaxWorkers}\n{farmStatus}");
                     }
                 }
+                else if (b.BuildingType == BuildingType.TownCenter && b.IsEnemyOf(0))
+                {
+                    Vector3 esp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * 2.8f);
+                    if (esp.z >= 0f)
+                    {
+                        GUI.Box(
+                            new Rect(esp.x - 105f, Screen.height - esp.y - 24f, 210f, 38f),
+                            $"<b><color=#FF5555>Enemy Town Center</color></b>\nHP {b.CurrentHealth}/{b.MaxHealth}",
+                            warningStyle);
+                    }
+                }
                 else if (IsMilitaryBuilding(b))
                 {
                     Vector3 bsp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * 2.5f);
@@ -659,6 +1346,47 @@ namespace RTS.DebugTools
                 GUI.Label(new Rect(nsp.x - 85f, Screen.height - nsp.y - 20f, 170f, 40f),
                     $"{n.ResourceType} Vein ({n.CurrentResources})\nworkers {n.CurrentWorkerCount}/{n.MaxWorkerSlots}");
             }
+
+            // Floating HP & last-hit labels above Combat Test Dummies
+            var dummyStyle = new GUIStyle(GUI.skin.box)
+            {
+                richText = true,
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 11
+            };
+            foreach (var d in FindObjectsByType<CombatTestDummy>(FindObjectsSortMode.None))
+            {
+                if (d == null || !d.IsAlive) continue;
+
+                float height = d.SimulateBuilding ? 2.4f : 2.1f;
+                Vector3 dsp = mainCamera.WorldToScreenPoint(d.transform.position + Vector3.up * height);
+                if (dsp.z < 0f) continue;
+
+                string hitNote = d.TimeSinceLastHit < 2.0f && d.LastDamageTaken > 0
+                    ? $" <color=#FF5555>(-{d.LastDamageTaken})</color>"
+                    : "";
+                GUI.Box(
+                    new Rect(dsp.x - 95f, Screen.height - dsp.y - 24f, 190f, 38f),
+                    $"<b>{d.DummyLabel}</b>\nHP {d.CurrentHealth}/{d.MaxHealth}{hitNote}",
+                    dummyStyle);
+            }
+        }
+
+        private static string FormatSelectionSummary(IReadOnlyList<UnitController> units)
+        {
+            var counts = new Dictionary<UnitType, int>();
+            for (int i = 0; i < units.Count; i++)
+            {
+                UnitType t = units[i].UnitType;
+                counts[t] = counts.TryGetValue(t, out int c) ? c + 1 : 1;
+            }
+
+            var parts = new List<string>(counts.Count);
+            foreach (var kv in counts)
+            {
+                parts.Add($"{kv.Value}x {kv.Key}");
+            }
+            return string.Join(", ", parts);
         }
 
         private static GUIStyle Rich() => new GUIStyle(GUI.skin.label) { richText = true };

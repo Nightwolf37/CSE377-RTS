@@ -3,6 +3,7 @@ using System.Collections;
 using RTS.Construction;
 using RTS.Data;
 using RTS.Economy;
+using RTS.Entities;
 using RTS.Buildings;
 using RTS.Pathfinding;
 
@@ -50,9 +51,18 @@ namespace RTS.Units
         private bool wasMovingLastFrame = false;
         private bool isConscripted = false;
 
-        /// <summary>True when the worker has no task at all, i.e. it can be drafted to build or wander.</summary>
-        public bool IsFree => !isConscripted && currentRoutine == null && assignedNode == null && assignedBuilding == null && assignedFarm == null;
+        /// <summary>True when the worker has no task or combat target, i.e. it can be drafted to build or wander.</summary>
+        public bool IsFree =>
+            !isConscripted &&
+            currentRoutine == null &&
+            assignedNode == null &&
+            assignedBuilding == null &&
+            assignedFarm == null &&
+            !HasCombatTarget;
         public bool IsConscripted => isConscripted;
+
+        // Workers only auto-engage enemies in proximity when idle (so active gatherers/builders don't abandon work)
+        protected override bool CanAutoAcquireTargets => base.CanAutoAcquireTargets && IsFree;
         public float BuildRange => buildRange;
         public BuildingController AssignedBuilding => assignedBuilding;
         public FarmController AssignedFarm => assignedFarm;
@@ -76,8 +86,9 @@ namespace RTS.Units
             nextWanderTime = Time.time + Random.Range(minIdlePause, maxIdlePause);
         }
 
-        private void Update()
+        protected override void Update()
         {
+            base.Update();
             if (!IsAlive) return;
             UpdateIdleWandering();
         }
@@ -119,6 +130,7 @@ namespace RTS.Units
             foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
             {
                 if (b == null || !b.IsAlive) continue;
+                if (ownerPlayerId >= 0 && !b.BelongsTo(ownerPlayerId)) continue;
                 if (b.BuildingType == BuildingType.TownCenter) return b;
                 if (fallback == null) fallback = b;
             }
@@ -160,12 +172,28 @@ namespace RTS.Units
             base.MoveTo(destination);
         }
 
+        /// <summary>A manual formation move order cancels whatever the worker was doing.</summary>
+        public override void MoveTo(Vector3 destination, Vector3 arrivalFacingDirection)
+        {
+            CancelCurrentTask(dropCarried: true);
+            nextWanderTime = Time.time + maxIdlePause;
+            base.MoveTo(destination, arrivalFacingDirection);
+        }
+
         /// <summary>A manual target-move order cancels whatever the worker was doing.</summary>
         public override void MoveToTarget(GameObject target, float desiredRange)
         {
             CancelCurrentTask(dropCarried: true);
             nextWanderTime = Time.time + maxIdlePause;
             base.MoveToTarget(target, desiredRange);
+        }
+
+        /// <summary>A manual attack order cancels whatever work the worker was doing and sends it to fight.</summary>
+        public override void AttackTarget(RtsEntity target)
+        {
+            if (target == null || !target.IsAlive || !target.IsEnemyOf(ownerPlayerId)) return;
+            CancelCurrentTask(dropCarried: true);
+            base.AttackTarget(target);
         }
 
         /// <summary>
@@ -192,6 +220,7 @@ namespace RTS.Units
             ReleaseNode();
             LeaveBuilding();
             LeaveFarm();
+            ClearCombatTarget();
             if (dropCarried) carryingAmount = 0;
         }
 

@@ -43,6 +43,34 @@ namespace RTS.Data
         [Tooltip("Required tech tier (1 = T1, 2 = T2)")]
         public int RequiredTier = 1;
 
+        [Header("Combat")]
+        [Tooltip("Maximum attack reach from unit center to target surface")]
+        public float AttackRange = 1.8f;
+
+        [Tooltip("Seconds between attacks")]
+        public float AttackCooldown = 1.0f;
+
+        [Tooltip("Proximity radius within which this unit automatically engages nearby enemies")]
+        public float AggroRange = 8.0f;
+
+        [Tooltip("Area-of-effect splash radius on impact (0 = single target, e.g. 3.2 for Catapult)")]
+        public float SplashRadius = 0f;
+
+        [Tooltip("Damage multiplier against buildings (e.g. 2.0 for Trebuchet)")]
+        public float BuildingDamageMultiplier = 1.0f;
+
+        [Tooltip("True for ranged units (Archer, Catapult, Trebuchet) that fire projectiles")]
+        public bool IsRanged = false;
+
+        [Tooltip("Projectile prefab spawned on attack for ranged units")]
+        public GameObject ProjectilePrefab;
+
+        [Tooltip("Flight speed of fired projectiles")]
+        public float ProjectileSpeed = 18f;
+
+        [Tooltip("Parabolic arc peak height of fired projectiles (higher for Catapult/Trebuchet)")]
+        public float ProjectileArcHeight = 1.5f;
+
         [Header("Combat Modifiers")]
         [Tooltip("Special damage multiplier against specific unit types (e.g., Spearman vs Cavalry)")]
         public UnitCounterModifier[] CounterModifiers;
@@ -83,6 +111,13 @@ namespace RTS.Data
             if (PopulationCost < 1) PopulationCost = 1;
             if (WorkerCost < 0) WorkerCost = 0;
             if (RequiredTier < 1) RequiredTier = 1;
+            if (AttackRange < 0.5f) AttackRange = 0.5f;
+            if (AttackCooldown < 0.1f) AttackCooldown = 0.1f;
+            if (AggroRange < 0f) AggroRange = 0f;
+            if (SplashRadius < 0f) SplashRadius = 0f;
+            if (BuildingDamageMultiplier < 0.1f) BuildingDamageMultiplier = 0.1f;
+            if (ProjectileSpeed < 1f) ProjectileSpeed = 1f;
+            if (ProjectileArcHeight < 0f) ProjectileArcHeight = 0f;
         }
     }
 

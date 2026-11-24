@@ -26,6 +26,15 @@ MonoBehaviour:
   PopulationCost: 1
   WorkerCost: 1
   RequiredTier: 1
+  AttackRange: 9
+  AttackCooldown: 1.2
+  AggroRange: 11
+  SplashRadius: 0
+  BuildingDamageMultiplier: 1
+  IsRanged: 1
+  ProjectilePrefab: {fileID: 2552229966019823958, guid: 821b0e473523478479f8d214da84f61f, type: 3}
+  ProjectileSpeed: 22
+  ProjectileArcHeight: 1.2
   CounterModifiers: []
   Prefab: {fileID: 6296796082857012207, guid: 2aef92a5532c6594ea142bb3003a4421, type: 3}
   Icon: {fileID: 0}

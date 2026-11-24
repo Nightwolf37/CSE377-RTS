@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
+using RTS.Buildings;
+using RTS.Combat;
 using RTS.Entities;
 using RTS.Data;
 using RTS.Economy;
@@ -40,6 +42,8 @@ namespace RTS.Units
         protected Vector3 moveDestination;
         protected bool isMoving = false;
         private float moveSpeedScale = 1f;
+        private bool hasDesiredArrivalFacing = false;
+        private Vector3 desiredArrivalFacing = Vector3.forward;
 
         // Active A* path state
         private readonly List<Vector3> activePath = new List<Vector3>();
@@ -59,7 +63,21 @@ namespace RTS.Units
         [SerializeField] private int damage = 10;
         [SerializeField] private float attackRange = 2.0f;
         [SerializeField] private float attackCooldown = 1.0f;
-        private float lastAttackTime = 0f;
+        [Tooltip("Proximity radius within which this unit automatically attacks nearby enemies.")]
+        [SerializeField] private float aggroRange = 8.0f;
+        [SerializeField] private float splashRadius = 0f;
+        [SerializeField] private float buildingDamageMultiplier = 1.0f;
+        [SerializeField] private bool isRanged = false;
+        [SerializeField] private GameObject projectilePrefab;
+        [SerializeField] private float projectileSpeed = 18f;
+        [SerializeField] private float projectileArcHeight = 1.5f;
+
+        private float lastAttackTime = -10f;
+        private float nextAggroScanTime = 0f;
+        private float meleeSwingTimer = 0f;
+        protected RtsEntity currentCombatTarget;
+        private bool isManualCombatOrder = false;
+        private bool isManualMoveOrder = false;
 
         [Header("Worker Specific")]
         [SerializeField] protected bool isWorker = false;
@@ -76,11 +94,20 @@ namespace RTS.Units
         public bool IsWorker => isWorker;
         public bool IsGathering => isGathering;
         public bool IsMoving => isMoving;
+        public bool HasCombatTarget => currentCombatTarget != null && currentCombatTarget.IsAlive;
+        public RtsEntity CurrentCombatTarget => HasCombatTarget ? currentCombatTarget : null;
         public float MoveSpeed => moveSpeed;
         public float AgentRadius => agentRadius;
         public int Damage => damage;
+        public float AttackRange => attackRange;
+        public float AggroRange => aggroRange;
+        public float SplashRadius => splashRadius;
+        public bool IsRanged => isRanged;
         public Vector3 FinalDestination => activePath.Count > 0 ? activePath[activePath.Count - 1] : moveDestination;
         public IReadOnlyList<Vector3> ActivePath => activePath;
+
+        /// <summary>True when this unit is allowed to automatically engage enemies within <see cref="aggroRange"/>.</summary>
+        protected virtual bool CanAutoAcquireTargets => !isManualMoveOrder;
 
         #region Initialization
 
@@ -216,6 +243,15 @@ namespace RTS.Units
             currentHealth = data.MaxHealth;
             damage = data.Damage;
             moveSpeed = data.Speed;
+            attackRange = data.AttackRange;
+            attackCooldown = data.AttackCooldown;
+            aggroRange = data.AggroRange;
+            splashRadius = data.SplashRadius;
+            buildingDamageMultiplier = data.BuildingDamageMultiplier;
+            isRanged = data.IsRanged;
+            projectilePrefab = data.ProjectilePrefab;
+            projectileSpeed = data.ProjectileSpeed;
+            projectileArcHeight = data.ProjectileArcHeight;
 
             base.Initialize(maxHealth, playerId);
         }
@@ -230,7 +266,35 @@ namespace RTS.Units
         /// </summary>
         public virtual void MoveTo(Vector3 destination)
         {
+            MoveToWithFacing(destination, null);
+        }
+
+        /// <summary>
+        /// Command the unit to move to a position and smoothly rotate to face
+        /// <paramref name="arrivalFacingDirection"/> upon arrival (used by RMB-drag formations).
+        /// </summary>
+        public virtual void MoveTo(Vector3 destination, Vector3 arrivalFacingDirection)
+        {
+            MoveToWithFacing(destination, arrivalFacingDirection);
+        }
+
+        private void MoveToWithFacing(Vector3 destination, Vector3? arrivalFacing)
+        {
             StopGathering();
+            ClearCombatTarget();
+            isManualMoveOrder = true;
+
+            if (arrivalFacing.HasValue)
+            {
+                Vector3 f = arrivalFacing.Value;
+                f.y = 0f;
+                hasDesiredArrivalFacing = f.sqrMagnitude > 1e-4f;
+                if (hasDesiredArrivalFacing) desiredArrivalFacing = f.normalized;
+            }
+            else
+            {
+                hasDesiredArrivalFacing = false;
+            }
 
             if (isMoving && moveTargetObject == null && activePath.Count > 0)
             {
@@ -251,10 +315,12 @@ namespace RTS.Units
 
         /// <summary>
         /// Internal movement helper with a custom speed multiplier (used for relaxed idle wandering).
+        /// Does not block proximity auto-attack scanning.
         /// </summary>
         protected void MoveToWithSpeedScale(Vector3 destination, float speedScale)
         {
             StopGathering();
+            isManualMoveOrder = false;
             moveDestination = destination;
             moveTargetObject = null;
             moveDesiredRange = 0f;
@@ -316,6 +382,19 @@ namespace RTS.Units
             }
 
             StopGathering();
+            ClearCombatTarget();
+            hasDesiredArrivalFacing = false;
+            isManualMoveOrder = false;
+            MoveToTargetInternal(target, desiredRange);
+        }
+
+        private void MoveToTargetInternal(GameObject target, float desiredRange)
+        {
+            if (target == null)
+            {
+                StopMovement();
+                return;
+            }
 
             if (isMoving && moveTargetObject == target && activePath.Count > 0)
             {
@@ -341,6 +420,7 @@ namespace RTS.Units
         public void StopMovement()
         {
             isMoving = false;
+            isManualMoveOrder = false;
             activePath.Clear();
             currentWaypointIndex = 0;
             moveTargetObject = null;
@@ -540,38 +620,252 @@ namespace RTS.Units
         #region Combat
 
         /// <summary>
-        /// Command the unit to attack a target.
+        /// Explicitly command this unit to chase and attack <paramref name="target"/> until it is destroyed
+        /// or a new order is issued.
         /// </summary>
-        public void AttackTarget(RtsEntity target)
+        public virtual void AttackTarget(RtsEntity target)
         {
-            if (target == null || !target.IsAlive) return;
+            if (target == null || !target.IsAlive || target == this) return;
+            if (!target.IsEnemyOf(ownerPlayerId)) return;
 
-            float distanceToTarget = Vector3.Distance(transform.position, target.transform.position);
+            StopGathering();
+            hasDesiredArrivalFacing = false;
+            isManualMoveOrder = false;
+            currentCombatTarget = target;
+            isManualCombatOrder = true;
+        }
 
-            if (distanceToTarget > attackRange)
+        /// <summary>Cancel any active combat target.</summary>
+        public void ClearCombatTarget()
+        {
+            currentCombatTarget = null;
+            isManualCombatOrder = false;
+        }
+
+        private void UpdateCombat()
+        {
+            // Subtle procedural melee lunge recovery (visual feedback until full animations are added)
+            if (meleeSwingTimer > 0f)
             {
-                MoveToTarget(target.gameObject, attackRange);
+                meleeSwingTimer -= Time.deltaTime;
+                if (meleeSwingTimer <= 0f)
+                {
+                    Vector3 euler = transform.eulerAngles;
+                    transform.rotation = Quaternion.Euler(0f, euler.y, 0f);
+                }
             }
-            else
+
+            // 1. Validate active combat target
+            if (currentCombatTarget != null)
             {
-                StopMovement();
-                PerformAttack(target);
+                if (!currentCombatTarget.IsAlive)
+                {
+                    ClearCombatTarget();
+                    StopMovement();
+                }
+                else
+                {
+                    float gap = HorizontalGapTo(currentCombatTarget.gameObject);
+
+                    // Auto-acquired targets leash if they move well beyond aggroRange
+                    if (!isManualCombatOrder && aggroRange > 0f && gap > Mathf.Max(aggroRange * 1.75f, attackRange + 2f))
+                    {
+                        ClearCombatTarget();
+                        StopMovement();
+                        return;
+                    }
+
+                    if (gap > attackRange)
+                    {
+                        // Walk into attack range using Visibility Graph A*
+                        MoveToTargetInternal(currentCombatTarget.gameObject, attackRange);
+                    }
+                    else
+                    {
+                        // In range: hold position, face target, and attack on cooldown
+                        if (isMoving) StopMovement();
+                        FaceCombatTarget(currentCombatTarget.transform.position);
+                        PerformAttack(currentCombatTarget);
+                    }
+                    return;
+                }
             }
+
+            // 2. Proximity auto-attack scan: automatically engage the closest enemy within aggroRange
+            if (!CanAutoAcquireTargets || aggroRange <= 0f) return;
+            if (Time.time < nextAggroScanTime) return;
+            nextAggroScanTime = Time.time + 0.25f;
+
+            RtsEntity nearest = FindNearestEnemyInRange(aggroRange);
+            if (nearest != null)
+            {
+                currentCombatTarget = nearest;
+                isManualCombatOrder = false;
+            }
+        }
+
+        private RtsEntity FindNearestEnemyInRange(float maxRange)
+        {
+            RtsEntity best = null;
+            float bestGap = maxRange;
+
+            var entities = FindObjectsByType<RtsEntity>(FindObjectsSortMode.None);
+            for (int i = 0; i < entities.Length; i++)
+            {
+                var entity = entities[i];
+                if (entity == null || entity == this || !entity.IsAlive) continue;
+                if (!entity.IsEnemyOf(ownerPlayerId)) continue;
+
+                float gap = HorizontalGapTo(entity.gameObject);
+                if (gap <= bestGap)
+                {
+                    bestGap = gap;
+                    best = entity;
+                }
+            }
+
+            return best;
         }
 
         private void PerformAttack(RtsEntity target)
         {
             if (Time.time < lastAttackTime + attackCooldown) return;
+            lastAttackTime = Time.time;
 
-            int effectiveDamage = damage;
-
-            if (unitData != null && target is UnitController targetUnit)
+            if (isRanged && projectilePrefab != null)
             {
-                effectiveDamage = unitData.GetEffectiveDamage(targetUnit.UnitType);
+                SpawnProjectile(target);
+                return;
             }
 
-            target.TakeDamage(effectiveDamage, this);
-            lastAttackTime = Time.time;
+            // Melee attack (Worker, Swordsman, Spearman, Cavalry) or fallback if no projectile prefab is assigned
+            if (splashRadius > 0.05f)
+            {
+                ApplyInstantSplashDamage(target);
+            }
+            else
+            {
+                int effectiveDamage = ComputeEffectiveDamage(target);
+                target.TakeDamage(effectiveDamage, this);
+            }
+
+            TriggerMeleeStrikeVisual(target.transform.position);
+        }
+
+        private void SpawnProjectile(RtsEntity target)
+        {
+            Vector3 toTarget = target.transform.position - transform.position;
+            toTarget.y = 0f;
+            Vector3 fwd = toTarget.sqrMagnitude > 1e-4f ? toTarget.normalized : transform.forward;
+            Vector3 spawnPos = transform.position + Vector3.up * 1.25f + fwd * (agentRadius + 0.2f);
+
+            var projGo = Instantiate(projectilePrefab, spawnPos, Quaternion.LookRotation(fwd));
+            var proj = projGo.GetComponent<Projectile>();
+            if (proj == null) proj = projGo.AddComponent<Projectile>();
+
+            proj.Launch(
+                this,
+                target,
+                spawnPos,
+                damage,
+                projectileSpeed,
+                projectileArcHeight,
+                splashRadius,
+                buildingDamageMultiplier,
+                unitData);
+        }
+
+        private void ApplyInstantSplashDamage(RtsEntity primaryTarget)
+        {
+            Vector3 center = primaryTarget.transform.position;
+            var entities = FindObjectsByType<RtsEntity>(FindObjectsSortMode.None);
+            for (int i = 0; i < entities.Length; i++)
+            {
+                var entity = entities[i];
+                if (entity == null || !entity.IsAlive || !entity.IsEnemyOf(ownerPlayerId)) continue;
+
+                Vector3 d = entity.transform.position - center;
+                d.y = 0f;
+                if (d.magnitude <= splashRadius)
+                {
+                    entity.TakeDamage(ComputeEffectiveDamage(entity), this);
+                }
+            }
+        }
+
+        private int ComputeEffectiveDamage(RtsEntity target)
+        {
+            int effectiveDamage = damage;
+
+            if (unitData != null)
+            {
+                if (target is UnitController targetUnit)
+                {
+                    effectiveDamage = unitData.GetEffectiveDamage(targetUnit.UnitType);
+                }
+                else if (target is CombatTestDummy dummy && dummy.SimulateUnitType)
+                {
+                    effectiveDamage = unitData.GetEffectiveDamage(dummy.SimulatedUnitType);
+                }
+            }
+
+            if (target is BuildingController || (target is CombatTestDummy bDummy && bDummy.SimulateBuilding))
+            {
+                effectiveDamage = Mathf.RoundToInt(effectiveDamage * buildingDamageMultiplier);
+            }
+
+            return Mathf.Max(1, effectiveDamage);
+        }
+
+        private void FaceCombatTarget(Vector3 worldPos)
+        {
+            Vector3 dir = worldPos - transform.position;
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 1e-4f) return;
+
+            Quaternion targetRot = Quaternion.LookRotation(dir);
+            if (meleeSwingTimer > 0f)
+            {
+                targetRot *= Quaternion.Euler(18f, 0f, 0f);
+            }
+            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Time.deltaTime * 12f);
+        }
+
+        private void TriggerMeleeStrikeVisual(Vector3 targetPos)
+        {
+            Vector3 dir = targetPos - transform.position;
+            dir.y = 0f;
+            if (dir.sqrMagnitude > 1e-4f)
+            {
+                // Quick forward lean to visually indicate a melee strike until animations are added
+                transform.rotation = Quaternion.LookRotation(dir) * Quaternion.Euler(20f, 0f, 0f);
+                meleeSwingTimer = 0.16f;
+            }
+        }
+
+        /// <summary>Horizontal distance from this unit's center to the closest point on target's collider(s).</summary>
+        protected float HorizontalGapTo(GameObject target)
+        {
+            if (target == null) return 0f;
+
+            Vector3 here = transform.position;
+            float best = float.MaxValue;
+            foreach (var col in target.GetComponentsInChildren<Collider>())
+            {
+                if (col == null || !col.enabled) continue;
+                Vector3 closest = col.ClosestPoint(here);
+                Vector3 d = closest - here;
+                d.y = 0f;
+                best = Mathf.Min(best, d.magnitude);
+            }
+
+            if (best == float.MaxValue)
+            {
+                Vector3 d = target.transform.position - here;
+                d.y = 0f;
+                best = d.magnitude;
+            }
+            return best;
         }
 
         #endregion
@@ -601,6 +895,25 @@ namespace RTS.Units
 
         #region Unity Lifecycle
 
+        protected virtual void Update()
+        {
+            if (!IsAlive) return;
+
+            UpdateCombat();
+
+            // Smoothly rotate to requested formation facing once arrived and idle
+            if (!isMoving && hasDesiredArrivalFacing && !HasCombatTarget)
+            {
+                Quaternion targetRot = Quaternion.LookRotation(desiredArrivalFacing);
+                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Time.deltaTime * 10f);
+                if (Quaternion.Angle(transform.rotation, targetRot) < 1.0f)
+                {
+                    transform.rotation = targetRot;
+                    hasDesiredArrivalFacing = false;
+                }
+            }
+        }
+
         private void FixedUpdate()
         {
             if (!IsAlive) return;
@@ -616,6 +929,7 @@ namespace RTS.Units
         {
             base.Die();
 
+            ClearCombatTarget();
             StopMovement();
             StopGathering();
 
@@ -628,9 +942,15 @@ namespace RTS.Units
 
         private void OnDrawGizmosSelected()
         {
-            // Draw attack range
+            // Draw attack range (red) and proximity auto-attack aggro range (yellow)
             Gizmos.color = Color.red;
             Gizmos.DrawWireSphere(transform.position, attackRange);
+
+            if (aggroRange > 0f)
+            {
+                Gizmos.color = new Color(1f, 0.85f, 0.1f, 0.7f);
+                Gizmos.DrawWireSphere(transform.position, aggroRange);
+            }
 
             // Draw full A* path
             if (isMoving && activePath.Count > 0)

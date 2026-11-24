@@ -157,13 +157,13 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 54d7339fa4f517e4bafcd2a8104d1227, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Buildings.BuildingController
-  maxHealth: 100
-  currentHealth: 100
-  ownerPlayerId: -1
-  buildingData: {fileID: 0}
+  maxHealth: 2500
+  currentHealth: 2500
+  ownerPlayerId: 0
+  buildingData: {fileID: 11400000, guid: d5fb52eb0fc940148a2e1c7196369944, type: 2}
   economy: {fileID: 0}
   spawnPoint: {fileID: 7518620613560008283}
   fallbackUnitPrefab: {fileID: 0}
   workerRefundData: {fileID: 0}
-  isConstructed: 0
-  constructionProgress: 0
+  isConstructed: 1
+  constructionProgress: 1
