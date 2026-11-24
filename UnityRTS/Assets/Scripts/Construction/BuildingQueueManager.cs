@@ -208,9 +208,10 @@ namespace RTS.Construction
                 if (need <= 0) continue;
 
                 Vector3 site = job.Building.transform.position;
+                int siteOwner = job.Building.OwnerPlayerId;
                 var free = new List<WorkerController>();
                 foreach (var w in workers)
-                    if (w != null && w.IsFree) free.Add(w);
+                    if (w != null && w.IsFree && w.BelongsTo(siteOwner)) free.Add(w);
 
                 free.Sort((a, b) =>
                     (a.transform.position - site).sqrMagnitude.CompareTo((b.transform.position - site).sqrMagnitude));

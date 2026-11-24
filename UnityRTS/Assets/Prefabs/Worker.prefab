@@ -158,16 +158,23 @@ MonoBehaviour:
   maxHealth: 100
   currentHealth: 100
   ownerPlayerId: -1
-  unitData: {fileID: 0}
-  moveSpeed: 5
+  unitData: {fileID: 11400000, guid: a0d0d6c8ed6a7ed429c42080dc1e0c17, type: 2}
+  moveSpeed: 4
   agentRadius: 0.5
   waypointReachRadius: 0.35
   arrivalRadius: 0.25
   stuckCheckInterval: 0.5
   stuckMinProgress: 0.18
-  damage: 10
-  attackRange: 2
-  attackCooldown: 1
+  damage: 3
+  attackRange: 1.5
+  attackCooldown: 1.2
+  aggroRange: 3.5
+  splashRadius: 0
+  buildingDamageMultiplier: 1
+  isRanged: 0
+  projectilePrefab: {fileID: 0}
+  projectileSpeed: 18
+  projectileArcHeight: 1.5
   isWorker: 0
   gatherRange: 1
   dropoffRange: 1

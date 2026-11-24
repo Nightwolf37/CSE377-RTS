@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using RTS.Construction;
+using RTS.Core;
 using RTS.Data;
 using RTS.Economy;
 using RTS.Entities;
@@ -103,12 +104,17 @@ namespace RTS.Buildings
             }
 
             PathfindingManager.Instance?.NotifyObstaclesChanged();
+            if (Application.isPlaying && BuildingType == BuildingType.TownCenter)
+            {
+                MatchManager.GetOrCreate().RegisterTownCenter(this);
+            }
         }
 
         protected override void Awake()
         {
             base.Awake();
-            if (economy == null) economy = FindFirstObjectByType<PlayerEconomy>();
+            // Only auto-bind local PlayerEconomy for player 0 (enemy buildings shouldn't spend/credit player 0's economy)
+            if (economy == null && ownerPlayerId <= 0) economy = FindFirstObjectByType<PlayerEconomy>();
         }
 
         private void Start()
@@ -132,6 +138,10 @@ namespace RTS.Buildings
             }
 
             PathfindingManager.Instance?.NotifyObstaclesChanged();
+            if (Application.isPlaying && BuildingType == BuildingType.TownCenter)
+            {
+                MatchManager.GetOrCreate().RegisterTownCenter(this);
+            }
         }
 
         #endregion

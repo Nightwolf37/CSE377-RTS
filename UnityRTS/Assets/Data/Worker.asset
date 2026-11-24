@@ -24,8 +24,17 @@ MonoBehaviour:
     Gold: 0
   TrainTime: 5
   PopulationCost: 1
-  WorkerCost: 1
+  WorkerCost: 0
   RequiredTier: 1
+  AttackRange: 1.5
+  AttackCooldown: 1.2
+  AggroRange: 3.5
+  SplashRadius: 0
+  BuildingDamageMultiplier: 1
+  IsRanged: 0
+  ProjectilePrefab: {fileID: 0}
+  ProjectileSpeed: 18
+  ProjectileArcHeight: 1.5
   CounterModifiers: []
   Prefab: {fileID: 9219273553038371128, guid: 4b3e7f821719c054482ee306f114cf18, type: 3}
   Icon: {fileID: 0}
