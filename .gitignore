@@ -177,3 +177,6 @@ ai/knowledge/*.pkl
 # Local test outputs / evaluation result dumps
 evaluation/results/*.csv
 !evaluation/results/.gitkeep
+
+# Local AI agent tooling
+.agent/

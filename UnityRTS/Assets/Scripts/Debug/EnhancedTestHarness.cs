@@ -243,6 +243,7 @@ namespace RTS.DebugTools
                 if (kb.vKey.wasPressedThisFrame) UpgradeSelectedMilitary();
                 if (kb.cKey.wasPressedThisFrame) CancelLast();
                 if (kb.xKey.wasPressedThisFrame) CancelLastMilitary();
+                if (kb.mKey.wasPressedThisFrame) ToggleFogOfWar();
                 if (kb.digit1Key.wasPressedThisFrame) TrainMilitaryUnitAtIndex(0);
                 if (kb.digit2Key.wasPressedThisFrame) TrainMilitaryUnitAtIndex(1);
                 if (kb.digit3Key.wasPressedThisFrame) TrainMilitaryUnitAtIndex(2);
@@ -436,6 +437,14 @@ namespace RTS.DebugTools
             lastMessage = "Added 500 of each resource";
         }
 
+        private void ToggleFogOfWar()
+        {
+            var fog = FogOfWarManager.Instance;
+            if (fog == null) { lastMessage = "No FogOfWarManager in scene"; return; }
+            fog.SetFogEnabled(!fog.IsEnabled);
+            lastMessage = fog.IsEnabled ? "Fog of War enabled" : "Fog of War disabled";
+        }
+
         private void ToggleSpeed()
         {
             Time.timeScale = Time.timeScale > 1f ? 1f : 5f;
@@ -483,11 +492,13 @@ namespace RTS.DebugTools
         {
             ResourceNode bestNode = null;
             float bestDist = float.MaxValue;
+            var fog = FogOfWarManager.Instance;
 
             foreach (var node in FindObjectsByType<ResourceNode>(FindObjectsSortMode.None))
             {
                 if (node.IsDepleted || !node.HasAvailableSlots) continue;
                 if (node.ResourceType != resourceType) continue;
+                if (fog != null && fog.IsEnabled && !fog.IsExplored(node.transform.position)) continue;
                 float dist = (node.transform.position - anchorPos).sqrMagnitude;
                 if (dist < bestDist) { bestDist = dist; bestNode = node; }
             }
@@ -537,7 +548,8 @@ namespace RTS.DebugTools
 
         private void SpawnTestDummy(bool asCavalry)
         {
-            Vector3 desired = new Vector3(Random.Range(-6f, 6f), 1f, Random.Range(9f, 13f));
+            Vector3 anchor = townCenter != null ? townCenter.transform.position : Vector3.zero;
+            Vector3 desired = new Vector3(anchor.x + Random.Range(-6f, 6f), 1f, anchor.z + Random.Range(9f, 13f));
             Vector3 spawnPos = PathfindingManager.GetOrCreate().GetSafeSpawnPosition(desired, 0.6f);
 
             GameObject go;
@@ -632,9 +644,15 @@ namespace RTS.DebugTools
             if (mainCamera == null) return;
             if (!Physics.Raycast(mainCamera.ScreenPointToRay(screenPos), out RaycastHit hit, 500f)) return;
 
-            // 1. Right-click any enemy entity: ALL selected units attack it!
+            var fog = FogOfWarManager.Instance;
+
+            // 1. Right-click any visible enemy entity (or scouted enemy building): ALL selected units attack it!
             var enemyEntity = hit.collider.GetComponentInParent<RtsEntity>();
-            if (enemyEntity != null && enemyEntity.IsAlive && enemyEntity.IsEnemyOf(selected[0].OwnerPlayerId))
+            bool enemyTargetable = enemyEntity != null && enemyEntity.IsAlive && enemyEntity.IsEnemyOf(selected[0].OwnerPlayerId) &&
+                                   (fog == null || !fog.IsEnabled ||
+                                    fog.IsEntityVisibleToLocalPlayer(enemyEntity) ||
+                                    (enemyEntity is BuildingController && fog.IsExplored(enemyEntity.transform.position)));
+            if (enemyTargetable)
             {
                 for (int i = 0; i < selected.Count; i++)
                 {
@@ -694,9 +712,10 @@ namespace RTS.DebugTools
                 }
             }
 
-            // 3. Right-click a resource node (Tree / Iron Vein / Gold Vein)
+            // 3. Right-click a discovered resource node (Tree / Iron Vein / Gold Vein)
             var node = hit.collider.GetComponentInParent<ResourceNode>();
-            if (node != null && HasAnyWorker(selected))
+            if (node != null && HasAnyWorker(selected) &&
+                (fog == null || !fog.IsEnabled || fog.IsExplored(node.transform.position)))
             {
                 int sent = 0;
                 for (int i = 0; i < selected.Count; i++)
@@ -1149,15 +1168,38 @@ namespace RTS.DebugTools
 
             GUILayout.Space(8);
             var matchMgr = MatchManager.Instance;
+            var fogMgr = FogOfWarManager.Instance;
             string matchStateStr = matchMgr != null ? matchMgr.State.ToString() : "Playing";
-            string enemyTcHp = (enemyTownCenter != null && enemyTownCenter.IsAlive)
-                ? $"{enemyTownCenter.CurrentHealth}/{enemyTownCenter.MaxHealth}"
-                : "DESTROYED";
+            bool enemyTcVisible = fogMgr == null || !fogMgr.IsEnabled ||
+                                  (enemyTownCenter != null && fogMgr.IsEntityVisibleToLocalPlayer(enemyTownCenter));
+            string enemyTcHp;
+            if (enemyTownCenter == null || !enemyTownCenter.IsAlive)
+                enemyTcHp = "DESTROYED";
+            else if (!enemyTcVisible)
+                enemyTcHp = "??? (Hidden in Fog)";
+            else
+                enemyTcHp = $"{enemyTownCenter.CurrentHealth}/{enemyTownCenter.MaxHealth}";
+
+            string enemyTcPos = (enemyTownCenter != null && enemyTownCenter.IsAlive &&
+                                 (fogMgr == null || !fogMgr.IsEnabled || fogMgr.IsExplored(enemyTownCenter.transform.position)))
+                ? $"  ({enemyTownCenter.transform.position.x:0}, {enemyTownCenter.transform.position.z:0})"
+                : "";
             GUILayout.Label($"<b>Win / Lose Testing</b>  ({matchStateStr})", Rich());
-            GUILayout.Label($"Enemy TC HP: {enemyTcHp}  (at z = +34)");
+            GUILayout.Label($"Enemy TC HP: {enemyTcHp}{enemyTcPos}");
             if (GUILayout.Button("Spawn 3 Enemy Raiders (attack your TC)")) SpawnEnemyRaiders(3);
             if (GUILayout.Button("Damage Enemy TC (-500 HP)")) DamageTownCenterForTest(enemyTownCenter, 500, "Enemy Town Center");
             if (GUILayout.Button("Damage My TC (-500 HP)")) DamageTownCenterForTest(townCenter, 500, "Your Town Center");
+
+            if (fogMgr != null)
+            {
+                GUILayout.Space(8);
+                GUILayout.Label($"<b>Fog of War</b>  ({(fogMgr.IsEnabled ? "ON" : "OFF")})", Rich());
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(fogMgr.IsEnabled ? "Disable Fog (M)" : "Enable Fog (M)")) ToggleFogOfWar();
+                if (GUILayout.Button("Reveal Map")) { fogMgr.RevealAll(); lastMessage = "Map revealed"; }
+                if (GUILayout.Button("Reset Fog")) { fogMgr.ResetFog(); lastMessage = "Fog of War reset"; }
+                GUILayout.EndHorizontal();
+            }
 
             GUILayout.Space(4);
             GUILayout.Label("Camera: WASD pan, Q/E or Middle-Mouse drag rotate, Wheel zoom.");
@@ -1310,13 +1352,17 @@ namespace RTS.DebugTools
                 }
                 else if (b.BuildingType == BuildingType.TownCenter && b.IsEnemyOf(0))
                 {
-                    Vector3 esp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * 2.8f);
-                    if (esp.z >= 0f)
+                    var fog = FogOfWarManager.Instance;
+                    if (fog == null || !fog.IsEnabled || fog.IsEntityVisibleToLocalPlayer(b))
                     {
-                        GUI.Box(
-                            new Rect(esp.x - 105f, Screen.height - esp.y - 24f, 210f, 38f),
-                            $"<b><color=#FF5555>Enemy Town Center</color></b>\nHP {b.CurrentHealth}/{b.MaxHealth}",
-                            warningStyle);
+                        Vector3 esp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * 2.8f);
+                        if (esp.z >= 0f)
+                        {
+                            GUI.Box(
+                                new Rect(esp.x - 105f, Screen.height - esp.y - 24f, 210f, 38f),
+                                $"<b><color=#FF5555>Enemy Town Center</color></b>\nHP {b.CurrentHealth}/{b.MaxHealth}",
+                                warningStyle);
+                        }
                     }
                 }
                 else if (IsMilitaryBuilding(b))
@@ -1334,11 +1380,14 @@ namespace RTS.DebugTools
                 }
             }
 
-            // Floating labels above Iron & Gold veins showing remaining ore and worker slots
+            var fogLabels = FogOfWarManager.Instance;
+
+            // Floating labels above discovered Iron & Gold veins showing remaining ore and worker slots
             foreach (var n in FindObjectsByType<ResourceNode>(FindObjectsSortMode.None))
             {
                 if (n.IsDepleted) continue;
                 if (n.ResourceType != ResourceType.Iron && n.ResourceType != ResourceType.Gold) continue;
+                if (fogLabels != null && fogLabels.IsEnabled && !fogLabels.IsExplored(n.transform.position)) continue;
 
                 Vector3 nsp = mainCamera.WorldToScreenPoint(n.transform.position + Vector3.up * 1.6f);
                 if (nsp.z < 0f) continue;
@@ -1347,7 +1396,7 @@ namespace RTS.DebugTools
                     $"{n.ResourceType} Vein ({n.CurrentResources})\nworkers {n.CurrentWorkerCount}/{n.MaxWorkerSlots}");
             }
 
-            // Floating HP & last-hit labels above Combat Test Dummies
+            // Floating HP & last-hit labels above visible Combat Test Dummies
             var dummyStyle = new GUIStyle(GUI.skin.box)
             {
                 richText = true,
@@ -1357,6 +1406,7 @@ namespace RTS.DebugTools
             foreach (var d in FindObjectsByType<CombatTestDummy>(FindObjectsSortMode.None))
             {
                 if (d == null || !d.IsAlive) continue;
+                if (fogLabels != null && fogLabels.IsEnabled && !fogLabels.IsEntityVisibleToLocalPlayer(d)) continue;
 
                 float height = d.SimulateBuilding ? 2.4f : 2.1f;
                 Vector3 dsp = mainCamera.WorldToScreenPoint(d.transform.position + Vector3.up * height);

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using RTS.Buildings;
 using RTS.Combat;
+using RTS.Core;
 using RTS.Entities;
 using RTS.Data;
 using RTS.Economy;
@@ -658,7 +659,12 @@ namespace RTS.Units
             // 1. Validate active combat target
             if (currentCombatTarget != null)
             {
-                if (!currentCombatTarget.IsAlive)
+                var fog = FogOfWarManager.Instance;
+                bool lostInFog = fog != null && fog.IsEnabled &&
+                                 !(currentCombatTarget is BuildingController) &&
+                                 !fog.IsEntityVisibleToPlayer(currentCombatTarget, ownerPlayerId);
+
+                if (!currentCombatTarget.IsAlive || lostInFog)
                 {
                     ClearCombatTarget();
                     StopMovement();
@@ -709,12 +715,14 @@ namespace RTS.Units
             RtsEntity best = null;
             float bestGap = maxRange;
 
+            var fog = FogOfWarManager.Instance;
             var entities = FindObjectsByType<RtsEntity>(FindObjectsSortMode.None);
             for (int i = 0; i < entities.Length; i++)
             {
                 var entity = entities[i];
                 if (entity == null || entity == this || !entity.IsAlive) continue;
                 if (!entity.IsEnemyOf(ownerPlayerId)) continue;
+                if (fog != null && fog.IsEnabled && !fog.IsEntityVisibleToPlayer(entity, ownerPlayerId)) continue;
 
                 float gap = HorizontalGapTo(entity.gameObject);
                 if (gap <= bestGap)

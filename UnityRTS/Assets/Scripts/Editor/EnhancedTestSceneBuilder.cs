@@ -382,6 +382,15 @@ namespace RTS.EditorTools
             new GameObject("PathfindingManager").AddComponent<PathfindingManager>();
             new GameObject("MatchManager").AddComponent<MatchManager>();
 
+            var fog = new GameObject("FogOfWarManager").AddComponent<FogOfWarManager>();
+            var fogSo = new SerializedObject(fog);
+            fogSo.FindProperty("localPlayerId").intValue = 0;
+            fogSo.FindProperty("fogEnabled").boolValue = true;
+            fogSo.FindProperty("autoFitGround").boolValue = true;
+            fogSo.FindProperty("mapHalfExtent").floatValue = 50f;
+            fogSo.FindProperty("gridResolution").intValue = 128;
+            fogSo.ApplyModifiedPropertiesWithoutUndo();
+
             var tcGo = (GameObject)PrefabUtility.InstantiatePrefab(tcPrefab);
             tcGo.name = "TownCenter";
             tcGo.transform.position = new Vector3(0f, 1.5f, 0f);
