@@ -450,6 +450,10 @@ namespace RTS.AI
             {
                 return JsonError(503, "Bridge server is shutting down.");
             }
+            catch (ObjectDisposedException)
+            {
+                return JsonError(503, "Bridge server is shutting down.");
+            }
             catch (Exception ex)
             {
                 return JsonError(500, $"Internal error: {ex.Message}");

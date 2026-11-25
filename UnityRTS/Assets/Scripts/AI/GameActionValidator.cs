@@ -221,10 +221,43 @@ namespace RTS.AI
             "economy"
         };
 
+        private static readonly HashSet<string> AllowedRootProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "PlanId",
+            "Summary",
+            "Rationale",
+            "Posture",
+            "Confidence",
+            "Actions"
+        };
+
+        private static readonly HashSet<string> AllowedActionProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Type",
+            "UnitType",
+            "BuildingType",
+            "ResourceType",
+            "TargetPosition",
+            "TargetEntityInstanceId",
+            "UnitInstanceIds"
+        };
+
+        private static readonly HashSet<string> AllowedVectorProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "x",
+            "y",
+            "z"
+        };
+
+        private static readonly HashSet<string> AllowedActionTypes = new HashSet<string>(Enum.GetNames(typeof(AiActionType)), StringComparer.Ordinal);
+        private static readonly HashSet<string> AllowedUnitTypes = new HashSet<string>(Enum.GetNames(typeof(UnitType)), StringComparer.Ordinal);
+        private static readonly HashSet<string> AllowedBuildingTypes = new HashSet<string>(Enum.GetNames(typeof(BuildingType)), StringComparer.Ordinal);
+        private static readonly HashSet<string> AllowedResourceTypes = new HashSet<string>(Enum.GetNames(typeof(ResourceType)), StringComparer.Ordinal);
+
         /// <summary>
         /// Strictly deserializes an incoming <see cref="ActionPlan"/> JSON payload matching
         /// <c>ai/agent/schemas/action_plan.schema.json</c>. Rejects caller-supplied <c>PlayerId</c>,
-        /// unknown properties, integer enums, and missing per-action required fields.
+        /// unknown or non-PascalCase properties, primitive type coercions, integer enums, and missing per-action required fields.
         /// </summary>
         public static ActionPlan DeserializeActionPlanStrict(string json, out string error)
         {
@@ -238,7 +271,10 @@ namespace RTS.AI
             JObject root;
             try
             {
-                var token = JToken.Parse(json);
+                var token = JToken.Parse(json, new JsonLoadSettings
+                {
+                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                });
                 root = token as JObject;
                 if (root == null)
                 {
@@ -252,10 +288,169 @@ namespace RTS.AI
                 return null;
             }
 
-            if (root.Property("PlayerId", StringComparison.OrdinalIgnoreCase) != null)
+            foreach (var prop in root.Properties())
             {
-                error = "PlayerId must not be supplied by caller.";
+                if (string.Equals(prop.Name, "PlayerId", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "PlayerId must not be supplied by caller.";
+                    return null;
+                }
+
+                if (!AllowedRootProperties.Contains(prop.Name))
+                {
+                    error = $"Unknown or invalid ActionPlan property '{prop.Name}'.";
+                    return null;
+                }
+            }
+
+            var planIdProp = root.Property("PlanId", StringComparison.Ordinal);
+            if (planIdProp == null || planIdProp.Value.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)planIdProp.Value))
+            {
+                error = "PlanId must be a non-empty string.";
                 return null;
+            }
+
+            var summaryProp = root.Property("Summary", StringComparison.Ordinal);
+            if (summaryProp == null || summaryProp.Value.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)summaryProp.Value))
+            {
+                error = "Summary must be a non-empty string.";
+                return null;
+            }
+
+            var rationaleProp = root.Property("Rationale", StringComparison.Ordinal);
+            if (rationaleProp != null && rationaleProp.Value.Type != JTokenType.String)
+            {
+                error = "Rationale must be a string.";
+                return null;
+            }
+
+            var postureProp = root.Property("Posture", StringComparison.Ordinal);
+            if (postureProp != null)
+            {
+                if (postureProp.Value.Type != JTokenType.String)
+                {
+                    error = "Posture must be a string.";
+                    return null;
+                }
+
+                string postureValue = (string)postureProp.Value;
+                if (!AllowedPostures.Contains(postureValue))
+                {
+                    error = $"Invalid Posture '{postureValue}'.";
+                    return null;
+                }
+            }
+
+            var confProp = root.Property("Confidence", StringComparison.Ordinal);
+            if (confProp != null)
+            {
+                if (confProp.Value.Type != JTokenType.Float && confProp.Value.Type != JTokenType.Integer)
+                {
+                    error = "Confidence must be a number.";
+                    return null;
+                }
+
+                double confDouble = Convert.ToDouble(((JValue)confProp.Value).Value, System.Globalization.CultureInfo.InvariantCulture);
+                if (double.IsNaN(confDouble) || double.IsInfinity(confDouble) || confDouble < 0.0 || confDouble > 1.0)
+                {
+                    error = "Confidence must be between 0.0 and 1.0.";
+                    return null;
+                }
+            }
+
+            var actionsProp = root.Property("Actions", StringComparison.Ordinal);
+            var actionsArray = actionsProp?.Value as JArray;
+            if (actionsArray == null || actionsArray.Count == 0)
+            {
+                error = "Actions must be a non-empty array.";
+                return null;
+            }
+
+            for (int i = 0; i < actionsArray.Count; i++)
+            {
+                var actionObj = actionsArray[i] as JObject;
+                if (actionObj == null)
+                {
+                    error = $"Action {i} must be an object.";
+                    return null;
+                }
+
+                foreach (var prop in actionObj.Properties())
+                {
+                    if (string.Equals(prop.Name, "PlayerId", StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "PlayerId must not be supplied by caller.";
+                        return null;
+                    }
+
+                    if (!AllowedActionProperties.Contains(prop.Name))
+                    {
+                        error = $"Action {i}: Unknown or invalid property '{prop.Name}'.";
+                        return null;
+                    }
+                }
+
+                var typeProp = actionObj.Property("Type", StringComparison.Ordinal);
+                if (typeProp == null || typeProp.Value.Type != JTokenType.String || !AllowedActionTypes.Contains((string)typeProp.Value))
+                {
+                    error = $"Action {i}: Type must be a valid AiActionType string.";
+                    return null;
+                }
+
+                var unitTypeProp = actionObj.Property("UnitType", StringComparison.Ordinal);
+                if (unitTypeProp != null && (unitTypeProp.Value.Type != JTokenType.String || !AllowedUnitTypes.Contains((string)unitTypeProp.Value)))
+                {
+                    error = $"Action {i}: UnitType must be a valid UnitType string.";
+                    return null;
+                }
+
+                var buildingTypeProp = actionObj.Property("BuildingType", StringComparison.Ordinal);
+                if (buildingTypeProp != null && (buildingTypeProp.Value.Type != JTokenType.String || !AllowedBuildingTypes.Contains((string)buildingTypeProp.Value)))
+                {
+                    error = $"Action {i}: BuildingType must be a valid BuildingType string.";
+                    return null;
+                }
+
+                var resourceTypeProp = actionObj.Property("ResourceType", StringComparison.Ordinal);
+                if (resourceTypeProp != null && (resourceTypeProp.Value.Type != JTokenType.String || !AllowedResourceTypes.Contains((string)resourceTypeProp.Value)))
+                {
+                    error = $"Action {i}: ResourceType must be a valid ResourceType string.";
+                    return null;
+                }
+
+                var targetIdProp = actionObj.Property("TargetEntityInstanceId", StringComparison.Ordinal);
+                if (targetIdProp != null && targetIdProp.Value.Type != JTokenType.Integer)
+                {
+                    error = $"Action {i}: TargetEntityInstanceId must be an integer.";
+                    return null;
+                }
+
+                var unitIdsProp = actionObj.Property("UnitInstanceIds", StringComparison.Ordinal);
+                if (unitIdsProp != null)
+                {
+                    if (unitIdsProp.Value.Type != JTokenType.Array)
+                    {
+                        error = $"Action {i}: UnitInstanceIds must be an array of integers.";
+                        return null;
+                    }
+
+                    var idArray = (JArray)unitIdsProp.Value;
+                    for (int j = 0; j < idArray.Count; j++)
+                    {
+                        if (idArray[j].Type != JTokenType.Integer)
+                        {
+                            error = $"Action {i}: UnitInstanceIds must contain only integers.";
+                            return null;
+                        }
+                    }
+                }
+
+                var targetPosProp = actionObj.Property("TargetPosition", StringComparison.Ordinal);
+                if (targetPosProp != null && !ValidateVector3JObject(i, targetPosProp.Value, out string vecErr))
+                {
+                    error = vecErr;
+                    return null;
+                }
             }
 
             ActionPlan plan;
@@ -287,30 +482,21 @@ namespace RTS.AI
                 return null;
             }
 
-            if (!string.IsNullOrEmpty(plan.Posture) && !AllowedPostures.Contains(plan.Posture))
+            if (postureProp != null && !AllowedPostures.Contains(plan.Posture))
             {
                 error = $"Invalid Posture '{plan.Posture}'.";
                 return null;
             }
 
-            var confProp = root.Property("Confidence");
-            if (confProp != null)
+            if (confProp != null &&
+                (float.IsNaN(plan.Confidence) || float.IsInfinity(plan.Confidence) ||
+                 plan.Confidence < 0f || plan.Confidence > 1f))
             {
-                if (confProp.Value.Type != JTokenType.Float && confProp.Value.Type != JTokenType.Integer)
-                {
-                    error = "Confidence must be a number.";
-                    return null;
-                }
-                if (float.IsNaN(plan.Confidence) || float.IsInfinity(plan.Confidence) ||
-                    plan.Confidence < 0f || plan.Confidence > 1f)
-                {
-                    error = "Confidence must be between 0.0 and 1.0.";
-                    return null;
-                }
+                error = "Confidence must be between 0.0 and 1.0.";
+                return null;
             }
 
-            var actionsArray = root.Property("Actions")?.Value as JArray;
-            if (actionsArray == null || actionsArray.Count == 0 || plan.Actions == null || plan.Actions.Count == 0)
+            if (plan.Actions == null || plan.Actions.Count != actionsArray.Count)
             {
                 error = "Actions must be a non-empty array.";
                 return null;
@@ -319,16 +505,10 @@ namespace RTS.AI
             for (int i = 0; i < plan.Actions.Count; i++)
             {
                 var action = plan.Actions[i];
-                var actionObj = actionsArray[i] as JObject;
-                if (action == null || actionObj == null)
+                var actionObj = (JObject)actionsArray[i];
+                if (action == null)
                 {
                     error = $"Action {i} must be an object.";
-                    return null;
-                }
-
-                if (actionObj.Property("Type") == null)
-                {
-                    error = $"Action {i}: Type is required.";
                     return null;
                 }
 
@@ -341,6 +521,50 @@ namespace RTS.AI
 
             plan.PlayerId = RtsNetworkContext.LocalPlayerId;
             return plan;
+        }
+
+        private static bool ValidateVector3JObject(int actionIndex, JToken token, out string error)
+        {
+            error = null;
+            var vecObj = token as JObject;
+            if (vecObj == null)
+            {
+                error = $"Action {actionIndex}: TargetPosition must be an object.";
+                return false;
+            }
+
+            foreach (var prop in vecObj.Properties())
+            {
+                if (!AllowedVectorProperties.Contains(prop.Name))
+                {
+                    error = $"Action {actionIndex}: Unknown property '{prop.Name}' in TargetPosition.";
+                    return false;
+                }
+
+                if (prop.Value.Type != JTokenType.Float && prop.Value.Type != JTokenType.Integer)
+                {
+                    error = $"Action {actionIndex}: TargetPosition.{prop.Name} must be a finite number.";
+                    return false;
+                }
+
+                double d = Convert.ToDouble(((JValue)prop.Value).Value, System.Globalization.CultureInfo.InvariantCulture);
+                float f = (float)d;
+                if (double.IsNaN(d) || double.IsInfinity(d) || float.IsNaN(f) || float.IsInfinity(f))
+                {
+                    error = $"Action {actionIndex}: TargetPosition.{prop.Name} must be finite.";
+                    return false;
+                }
+            }
+
+            if (vecObj.Property("x", StringComparison.Ordinal) == null ||
+                vecObj.Property("y", StringComparison.Ordinal) == null ||
+                vecObj.Property("z", StringComparison.Ordinal) == null)
+            {
+                error = $"Action {actionIndex}: TargetPosition must contain x, y, and z properties.";
+                return false;
+            }
+
+            return true;
         }
 
         private static bool ValidateActionJsonSchemaRequirements(int index, AiAction action, JObject obj, out string error)
@@ -693,7 +917,10 @@ namespace RTS.AI
                                 if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: {uData.UnitName} requires {workersNeeded} worker(s), only {availableWorkers} available", out failureReason))
                                     return false;
                             }
-                            availableWorkers = Mathf.Max(0, availableWorkers - workersNeeded);
+                            else
+                            {
+                                availableWorkers -= workersNeeded;
+                            }
 
                             int extraPop = Mathf.Max(0, uData.PopulationCost - workersNeeded);
                             if (extraPop > 0 && projectedPop + extraPop > maxPop)
@@ -1142,14 +1369,13 @@ namespace RTS.AI
 
         private static bool HasAvailableResourceNode(ResourceType resourceType, int playerId, FogOfWarManager fog)
         {
-            bool checkLocalFog = fog != null && fog.IsEnabled && playerId == fog.LocalPlayerId;
             var allNodes = EntityRegistry.AllResourceNodes;
             for (int i = 0; i < allNodes.Count; i++)
             {
                 var n = allNodes[i];
                 if (n == null || n.IsDepleted || !n.HasAvailableSlots) continue;
                 if (n.ResourceType != resourceType) continue;
-                if (checkLocalFog && !fog.IsExplored(n.transform.position)) continue;
+                if (!VisibilityService.CanSeeResourceNode(n, playerId, fog)) continue;
                 return true;
             }
             return false;

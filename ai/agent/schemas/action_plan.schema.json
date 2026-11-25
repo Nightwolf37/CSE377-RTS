@@ -14,11 +14,13 @@
     "PlanId": {
       "type": "string",
       "minLength": 1,
+      "pattern": "\\S",
       "description": "Unique identifier for this proposed action plan."
     },
     "Summary": {
       "type": "string",
       "minLength": 1,
+      "pattern": "\\S",
       "description": "Concise human-readable summary of the proposed plan for HITL approval."
     },
     "Rationale": {
