@@ -1,0 +1,31 @@
+# CSE377-RTS AI Commander Dependencies (Python 3.10+ / verified on Python 3.15.2)
+#
+# NOTE (Zero-ML-Dependency Offline RAG):
+# Phase 1 local RAG (ai/rag/build_index.py & ai/rag/retriever.py) uses ONLY
+# Python standard library modules (sqlite3 with FTS5 + pure-Python BM25/TF-IDF
+# hybrid scoring). Zero external ML, embedding, or compiled vector-DB wheels
+# (chromadb, faiss, sentence-transformers, numpy, scikit-learn, rank_bm25) are
+# required, ensuring indexing and retrieval run 100% offline and deterministically.
+
+# MCP Server & Protocol SDK (Phase 3)
+mcp==2.3.0
+fastmcp==4.1.6
+
+# Schema Validation & Data Modeling (Phases 2-5)
+jsonschema==4.26.0
+pydantic==2.14.3
+PyYAML==6.0.3
+
+# Local HTTP Bridge & Commander Service (Phases 2, 5, 6)
+fastapi==0.162.2
+uvicorn==0.54.0
+httpx==0.28.1
+requests==2.34.2
+python-dotenv==1.2.4
+
+# Local LLM Client (Phase 5, optional runtime)
+ollama==0.6.3
+
+# Testing (install when online; ai/tests/test_rag.py uses stdlib unittest.TestCase
+# and runs offline via `python -m unittest ai/tests/test_rag.py` or `pytest`)
+pytest>=8.0.0
