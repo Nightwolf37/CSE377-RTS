@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using RTS.Buildings;
 using RTS.Core;
@@ -41,98 +44,422 @@ namespace RTS.AI
         public string PlanId;
         public int PlayerId;
         public string Summary;
+        public string Rationale;
+        public string Posture;
+        public float Confidence;
         public List<AiAction> Actions = new List<AiAction>();
     }
 
+    [Serializable]
+    public class PlanCostEstimate
+    {
+        public int PlayerId;
+        public int TotalWood;
+        public int TotalIron;
+        public int TotalFood;
+        public int TotalGold;
+        public int CurrentPopulation;
+        public int MaxPopulation;
+        public int PopulationDelta;
+        public int ProjectedPopulation;
+        public int AvailableWorkers;
+        public int RequiredConscriptedWorkers;
+        public bool CanAffordResources;
+        public bool HasPopulationSpace;
+        public bool HasEnoughWorkers;
+        public bool IsValid;
+        public string FailureReason;
+        public List<string> MissingPrerequisites = new List<string>();
+        public List<string> Warnings = new List<string>();
+    }
+
     /// <summary>
-    /// Deterministic validator & executor for AI Strategic Commander ActionPlans (Sections 4.1 & 4.2).
-    /// - Re-checks resources, population, tech tier, and entity ownership right before execution.
+    /// Strict Newtonsoft.Json Vector3 converter serializing strictly as {"x":...,"y":...,"z":...}
+    /// without touching UnityEngine.Vector3.normalized (which causes self-reference loops).
+    /// </summary>
+    public sealed class Vector3JsonConverter : JsonConverter<Vector3>
+    {
+        public override void WriteJson(JsonWriter writer, Vector3 value, JsonSerializer serializer)
+        {
+            if (float.IsNaN(value.x) || float.IsInfinity(value.x) ||
+                float.IsNaN(value.y) || float.IsInfinity(value.y) ||
+                float.IsNaN(value.z) || float.IsInfinity(value.z))
+            {
+                throw new JsonSerializationException("Vector3 contains NaN or Infinity.");
+            }
+
+            writer.WriteStartObject();
+            writer.WritePropertyName("x");
+            writer.WriteValue(value.x);
+            writer.WritePropertyName("y");
+            writer.WriteValue(value.y);
+            writer.WritePropertyName("z");
+            writer.WriteValue(value.z);
+            writer.WriteEndObject();
+        }
+
+        public override Vector3 ReadJson(JsonReader reader, Type objectType, Vector3 existingValue, bool hasExistingValue, JsonSerializer serializer)
+        {
+            if (reader.TokenType != JsonToken.StartObject)
+            {
+                throw new JsonSerializationException($"Expected JSON object for Vector3, got {reader.TokenType}.");
+            }
+
+            bool hasX = false, hasY = false, hasZ = false;
+            float x = 0f, y = 0f, z = 0f;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonToken.EndObject)
+                {
+                    if (!hasX || !hasY || !hasZ)
+                    {
+                        throw new JsonSerializationException("Vector3 object must contain x, y, and z properties.");
+                    }
+                    return new Vector3(x, y, z);
+                }
+
+                if (reader.TokenType != JsonToken.PropertyName)
+                {
+                    throw new JsonSerializationException($"Unexpected token {reader.TokenType} in Vector3.");
+                }
+
+                string propName = reader.Value as string;
+                if (!reader.Read())
+                {
+                    throw new JsonSerializationException("Unexpected end of JSON while reading Vector3.");
+                }
+
+                float val = ReadFiniteFloat(reader, propName);
+                switch (propName)
+                {
+                    case "x":
+                        if (hasX) throw new JsonSerializationException("Duplicate 'x' property in Vector3.");
+                        x = val;
+                        hasX = true;
+                        break;
+                    case "y":
+                        if (hasY) throw new JsonSerializationException("Duplicate 'y' property in Vector3.");
+                        y = val;
+                        hasY = true;
+                        break;
+                    case "z":
+                        if (hasZ) throw new JsonSerializationException("Duplicate 'z' property in Vector3.");
+                        z = val;
+                        hasZ = true;
+                        break;
+                    default:
+                        throw new JsonSerializationException($"Unknown property '{propName}' in Vector3.");
+                }
+            }
+
+            throw new JsonSerializationException("Unterminated Vector3 JSON object.");
+        }
+
+        private static float ReadFiniteFloat(JsonReader reader, string propName)
+        {
+            if (reader.TokenType != JsonToken.Float && reader.TokenType != JsonToken.Integer)
+            {
+                throw new JsonSerializationException($"Property '{propName}' in Vector3 must be a finite number.");
+            }
+
+            double d = Convert.ToDouble(reader.Value);
+            float f = (float)d;
+            if (double.IsNaN(d) || double.IsInfinity(d) || float.IsNaN(f) || float.IsInfinity(f))
+            {
+                throw new JsonSerializationException($"Property '{propName}' in Vector3 must be finite.");
+            }
+            return f;
+        }
+    }
+
+    public static class AiJsonSettings
+    {
+        public static readonly JsonSerializerSettings StrictInput = CreateStrictInputSettings();
+        public static readonly JsonSerializerSettings ResponseOutput = CreateResponseOutputSettings();
+
+        private static JsonSerializerSettings CreateStrictInputSettings()
+        {
+            var settings = new JsonSerializerSettings
+            {
+                MissingMemberHandling = MissingMemberHandling.Error,
+                FloatParseHandling = FloatParseHandling.Double
+            };
+            settings.Converters.Add(new StringEnumConverter { AllowIntegerValues = false });
+            settings.Converters.Add(new Vector3JsonConverter());
+            return settings;
+        }
+
+        private static JsonSerializerSettings CreateResponseOutputSettings()
+        {
+            var settings = new JsonSerializerSettings
+            {
+                Formatting = Formatting.None
+            };
+            settings.Converters.Add(new StringEnumConverter());
+            settings.Converters.Add(new Vector3JsonConverter());
+            return settings;
+        }
+    }
+
+    /// <summary>
+    /// Deterministic validator, cost estimator, and executor for AI Strategic Commander ActionPlans.
+    /// - Binds <see cref="ActionPlan.PlayerId"/> unconditionally from <see cref="RtsNetworkContext.LocalPlayerId"/>.
+    /// - Re-checks resources, population, tech tier, worker conscription, queues, placement, and Fog of War.
     /// - Executes approved plans strictly through <see cref="RtsCommandRouter"/> so AI commands pass
     ///   through the exact same Photon Fusion authoritative logic as human player commands.
     /// </summary>
     public static class GameActionValidator
     {
-        public static bool ValidatePlan(ActionPlan plan, out string failureReason)
+        private static readonly HashSet<string> AllowedPostures = new HashSet<string>(StringComparer.Ordinal)
         {
-            failureReason = null;
-            if (plan == null || plan.Actions == null || plan.Actions.Count == 0)
+            "defend",
+            "counter",
+            "expand",
+            "tech_up",
+            "siege",
+            "economy"
+        };
+
+        /// <summary>
+        /// Strictly deserializes an incoming <see cref="ActionPlan"/> JSON payload matching
+        /// <c>ai/agent/schemas/action_plan.schema.json</c>. Rejects caller-supplied <c>PlayerId</c>,
+        /// unknown properties, integer enums, and missing per-action required fields.
+        /// </summary>
+        public static ActionPlan DeserializeActionPlanStrict(string json, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(json))
             {
-                failureReason = "ActionPlan is empty";
-                return false;
+                error = "Request body is empty.";
+                return null;
             }
 
-            var economy = PlayerEconomy.GetForPlayer(plan.PlayerId);
-            if (economy == null)
+            JObject root;
+            try
             {
-                failureReason = $"No PlayerEconomy found for player {plan.PlayerId}";
-                return false;
+                var token = JToken.Parse(json);
+                root = token as JObject;
+                if (root == null)
+                {
+                    error = "ActionPlan JSON root must be an object.";
+                    return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = $"Malformed JSON: {ex.Message}";
+                return null;
             }
 
-            int projectedWood = economy.GetResource(ResourceType.Wood);
-            int projectedIron = economy.GetResource(ResourceType.Iron);
-            int projectedFood = economy.GetResource(ResourceType.Food);
-            int projectedGold = economy.GetResource(ResourceType.Gold);
-            int projectedPop = economy.CurrentPopulation;
-            int maxPop = economy.MaxPopulation;
-            int techTier = economy.TechTier;
+            if (root.Property("PlayerId", StringComparison.OrdinalIgnoreCase) != null)
+            {
+                error = "PlayerId must not be supplied by caller.";
+                return null;
+            }
 
-            var catalog = RtsNetworkSession.Instance != null ? RtsNetworkSession.Instance.Catalog : null;
+            ActionPlan plan;
+            try
+            {
+                plan = JsonConvert.DeserializeObject<ActionPlan>(json, AiJsonSettings.StrictInput);
+            }
+            catch (Exception ex)
+            {
+                error = $"Schema validation failed: {ex.Message}";
+                return null;
+            }
+
+            if (plan == null)
+            {
+                error = "ActionPlan deserialized to null.";
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(plan.PlanId))
+            {
+                error = "PlanId must be a non-empty string.";
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(plan.Summary))
+            {
+                error = "Summary must be a non-empty string.";
+                return null;
+            }
+
+            if (!string.IsNullOrEmpty(plan.Posture) && !AllowedPostures.Contains(plan.Posture))
+            {
+                error = $"Invalid Posture '{plan.Posture}'.";
+                return null;
+            }
+
+            var confProp = root.Property("Confidence");
+            if (confProp != null)
+            {
+                if (confProp.Value.Type != JTokenType.Float && confProp.Value.Type != JTokenType.Integer)
+                {
+                    error = "Confidence must be a number.";
+                    return null;
+                }
+                if (float.IsNaN(plan.Confidence) || float.IsInfinity(plan.Confidence) ||
+                    plan.Confidence < 0f || plan.Confidence > 1f)
+                {
+                    error = "Confidence must be between 0.0 and 1.0.";
+                    return null;
+                }
+            }
+
+            var actionsArray = root.Property("Actions")?.Value as JArray;
+            if (actionsArray == null || actionsArray.Count == 0 || plan.Actions == null || plan.Actions.Count == 0)
+            {
+                error = "Actions must be a non-empty array.";
+                return null;
+            }
 
             for (int i = 0; i < plan.Actions.Count; i++)
             {
                 var action = plan.Actions[i];
-                switch (action.Type)
+                var actionObj = actionsArray[i] as JObject;
+                if (action == null || actionObj == null)
                 {
-                    case AiActionType.TrainUnit:
-                    {
-                        UnitData uData = catalog != null ? catalog.GetUnitData(action.UnitType) : null;
-                        if (uData == null) continue;
-                        if (techTier < uData.RequiredTier)
-                        {
-                            failureReason = $"Action {i}: {uData.UnitName} requires Tech Tier {uData.RequiredTier}";
-                            return false;
-                        }
-                        if (!CheckAndDeduct(ref projectedWood, ref projectedIron, ref projectedFood, ref projectedGold, uData.Cost))
-                        {
-                            failureReason = $"Action {i}: insufficient resources for {uData.UnitName}";
-                            return false;
-                        }
-                        if (action.UnitType == UnitType.Worker && projectedPop + uData.PopulationCost > maxPop)
-                        {
-                            failureReason = $"Action {i}: population cap reached ({projectedPop}/{maxPop})";
-                            return false;
-                        }
-                        if (action.UnitType == UnitType.Worker) projectedPop += uData.PopulationCost;
-                        break;
-                    }
-                    case AiActionType.PlaceBuilding:
-                    {
-                        BuildingData bData = catalog != null ? catalog.GetBuildingData(action.BuildingType, 1) : null;
-                        if (bData == null) continue;
-                        if (techTier < bData.RequiredTier)
-                        {
-                            failureReason = $"Action {i}: {bData.BuildingName} requires Tech Tier {bData.RequiredTier}";
-                            return false;
-                        }
-                        if (!CheckAndDeduct(ref projectedWood, ref projectedIron, ref projectedFood, ref projectedGold, bData.Cost))
-                        {
-                            failureReason = $"Action {i}: insufficient resources for {bData.BuildingName}";
-                            return false;
-                        }
-                        break;
-                    }
+                    error = $"Action {i} must be an object.";
+                    return null;
+                }
+
+                if (actionObj.Property("Type") == null)
+                {
+                    error = $"Action {i}: Type is required.";
+                    return null;
+                }
+
+                if (!ValidateActionJsonSchemaRequirements(i, action, actionObj, out string actionErr))
+                {
+                    error = actionErr;
+                    return null;
                 }
             }
 
-            return true;
+            plan.PlayerId = RtsNetworkContext.LocalPlayerId;
+            return plan;
+        }
+
+        private static bool ValidateActionJsonSchemaRequirements(int index, AiAction action, JObject obj, out string error)
+        {
+            error = null;
+            switch (action.Type)
+            {
+                case AiActionType.TrainUnit:
+                    if (obj.Property("UnitType") == null)
+                    {
+                        error = $"Action {index}: TrainUnit requires UnitType.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.PlaceBuilding:
+                    if (obj.Property("BuildingType") == null || obj.Property("TargetPosition") == null)
+                    {
+                        error = $"Action {index}: PlaceBuilding requires BuildingType and TargetPosition.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.UpgradeBuilding:
+                    if (obj.Property("BuildingType") == null)
+                    {
+                        error = $"Action {index}: UpgradeBuilding requires BuildingType.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.MoveUnits:
+                    if (obj.Property("TargetPosition") == null || action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                    {
+                        error = $"Action {index}: MoveUnits requires non-empty UnitInstanceIds and TargetPosition.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.AttackTarget:
+                    if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0 ||
+                        obj.Property("TargetEntityInstanceId") == null || action.TargetEntityInstanceId == 0)
+                    {
+                        error = $"Action {index}: AttackTarget requires non-empty UnitInstanceIds and non-zero TargetEntityInstanceId.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.AssignWorkersToResource:
+                    if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0 || obj.Property("ResourceType") == null)
+                    {
+                        error = $"Action {index}: AssignWorkersToResource requires non-empty UnitInstanceIds and ResourceType.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.AssignWorkersToFarm:
+                    if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                    {
+                        error = $"Action {index}: AssignWorkersToFarm requires non-empty UnitInstanceIds.";
+                        return false;
+                    }
+                    return true;
+
+                case AiActionType.StopUnits:
+                    if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                    {
+                        error = $"Action {index}: StopUnits requires non-empty UnitInstanceIds.";
+                        return false;
+                    }
+                    return true;
+
+                default:
+                    error = $"Action {index}: Unsupported AiActionType '{action.Type}'.";
+                    return false;
+            }
         }
 
         /// <summary>
-        /// Validates and executes an approved ActionPlan through the unified authoritative RtsCommandRouter.
+        /// Dry-run cost and prerequisite estimator for an <see cref="ActionPlan"/>.
+        /// Binds <c>plan.PlayerId</c> from <see cref="RtsNetworkContext.LocalPlayerId"/> and never mutates game state.
+        /// </summary>
+        public static PlanCostEstimate EstimatePlanCost(ActionPlan plan)
+        {
+            if (plan != null)
+            {
+                plan.PlayerId = RtsNetworkContext.LocalPlayerId;
+            }
+
+            SimulatePlan(plan, checkGameplayControl: false, collectAllDiagnostics: true, out PlanCostEstimate estimate, out _);
+            return estimate;
+        }
+
+        /// <summary>
+        /// Validates every action in <paramref name="plan"/> deterministically for the local player.
+        /// Binds <c>plan.PlayerId</c> from <see cref="RtsNetworkContext.LocalPlayerId"/> on entry.
+        /// </summary>
+        public static bool ValidatePlan(ActionPlan plan, out string failureReason)
+        {
+            if (plan != null)
+            {
+                plan.PlayerId = RtsNetworkContext.LocalPlayerId;
+            }
+
+            return SimulatePlan(plan, checkGameplayControl: true, collectAllDiagnostics: false, out _, out failureReason);
+        }
+
+        /// <summary>
+        /// Validates and executes an approved ActionPlan through the unified authoritative <see cref="RtsCommandRouter"/>.
+        /// Binds <c>plan.PlayerId</c> from <see cref="RtsNetworkContext.LocalPlayerId"/> on entry.
         /// </summary>
         public static bool ExecuteApprovedPlan(ActionPlan plan, out List<string> results)
         {
             results = new List<string>();
+            if (plan != null)
+            {
+                plan.PlayerId = RtsNetworkContext.LocalPlayerId;
+            }
+
             if (!ValidatePlan(plan, out string reason))
             {
                 results.Add($"Validation failed: {reason}");
@@ -152,8 +479,8 @@ namespace RTS.AI
                 {
                     case AiActionType.TrainUnit:
                     {
-                        var building = FindTrainerBuilding(plan.PlayerId, action.UnitType);
-                        UnitData uData = catalog != null ? catalog.GetUnitData(action.UnitType) : null;
+                        var building = FindTrainerBuilding(plan.PlayerId, action.UnitType, null, null);
+                        UnitData uData = building != null ? ResolveUnitData(building, action.UnitType, catalog) : (catalog != null ? catalog.GetUnitData(action.UnitType) : null);
                         if (building != null && uData != null)
                             ok = RtsCommandRouter.RequestTrainUnit(plan.PlayerId, building, uData, out msg);
                         else
@@ -163,15 +490,15 @@ namespace RTS.AI
                     case AiActionType.PlaceBuilding:
                     {
                         BuildingData bData = catalog != null ? catalog.GetBuildingData(action.BuildingType, 1) : null;
-                        if (bData != null)
+                        if (bData != null && bData.Tier == 1 && bData.Prefab != null)
                             ok = RtsCommandRouter.RequestPlaceBuilding(plan.PlayerId, bData, action.TargetPosition, Quaternion.identity, out msg);
                         else
-                            msg = $"BuildingData missing for {action.BuildingType}";
+                            msg = $"Tier-1 BuildingData missing for {action.BuildingType}";
                         break;
                     }
                     case AiActionType.UpgradeBuilding:
                     {
-                        var building = FindUpgradeableBuilding(plan.PlayerId, action.BuildingType);
+                        var building = FindUpgradeableBuilding(plan.PlayerId, action.BuildingType, null);
                         if (building != null)
                             ok = RtsCommandRouter.RequestUpgradeBuilding(plan.PlayerId, building, out msg);
                         else
@@ -218,24 +545,572 @@ namespace RTS.AI
             return allOk;
         }
 
-        private static bool CheckAndDeduct(ref int w, ref int i, ref int f, ref int g, ResourceCost cost)
+        private static bool SimulatePlan(
+            ActionPlan plan,
+            bool checkGameplayControl,
+            bool collectAllDiagnostics,
+            out PlanCostEstimate estimate,
+            out string failureReason)
+        {
+            failureReason = null;
+            int localPlayerId = RtsNetworkContext.LocalPlayerId;
+            estimate = new PlanCostEstimate
+            {
+                PlayerId = localPlayerId,
+                CanAffordResources = true,
+                HasPopulationSpace = true,
+                HasEnoughWorkers = true,
+                IsValid = false
+            };
+
+            if (plan == null || plan.Actions == null || plan.Actions.Count == 0)
+            {
+                return Fail(estimate, "ActionPlan is empty", out failureReason);
+            }
+
+            plan.PlayerId = localPlayerId;
+
+            if (!string.IsNullOrEmpty(plan.Posture) && !AllowedPostures.Contains(plan.Posture))
+            {
+                return Fail(estimate, $"Invalid Posture '{plan.Posture}'", out failureReason);
+            }
+
+            if (float.IsNaN(plan.Confidence) || float.IsInfinity(plan.Confidence) ||
+                plan.Confidence < 0f || plan.Confidence > 1f)
+            {
+                return Fail(estimate, "Confidence must be between 0.0 and 1.0", out failureReason);
+            }
+
+            if (checkGameplayControl && !RtsNetworkContext.IsGameplayControlEnabled)
+            {
+                return Fail(estimate, "Gameplay control is not active", out failureReason);
+            }
+
+            if (MatchManager.Instance != null && MatchManager.Instance.IsMatchOver)
+            {
+                return Fail(estimate, "Match has already ended", out failureReason);
+            }
+
+            var economy = PlayerEconomy.GetForPlayer(localPlayerId);
+            if (economy == null || economy.OwnerPlayerId != localPlayerId)
+            {
+                return Fail(estimate, $"No PlayerEconomy found for player {localPlayerId}", out failureReason);
+            }
+
+            int projectedWood = economy.GetResource(ResourceType.Wood);
+            int projectedIron = economy.GetResource(ResourceType.Iron);
+            int projectedFood = economy.GetResource(ResourceType.Food);
+            int projectedGold = economy.GetResource(ResourceType.Gold);
+            int projectedPop = economy.CurrentPopulation;
+            int maxPop = economy.MaxPopulation;
+            int techTier = economy.TechTier;
+            int availableWorkers = CountLivingNonConscriptedWorkers(localPlayerId);
+
+            estimate.CurrentPopulation = projectedPop;
+            estimate.MaxPopulation = maxPop;
+            estimate.ProjectedPopulation = projectedPop;
+            estimate.AvailableWorkers = availableWorkers;
+
+            var catalog = RtsNetworkSession.Instance != null ? RtsNetworkSession.Instance.Catalog : null;
+            var fog = FogOfWarManager.Instance;
+            float mapHalfExtent = fog != null ? fog.MapHalfExtent : 120f;
+
+            var simulatedExtraQueued = new Dictionary<int, int>();
+            var simulatedUpgradingIds = new HashSet<int>();
+            var simulatedPlacements = new List<(Vector3 center, Vector3 extents)>();
+
+            for (int i = 0; i < plan.Actions.Count; i++)
+            {
+                var action = plan.Actions[i];
+                if (action == null)
+                {
+                    return Fail(estimate, $"Action {i}: action entry is null", out failureReason);
+                }
+
+                if (!Enum.IsDefined(typeof(AiActionType), action.Type))
+                {
+                    return Fail(estimate, $"Action {i}: invalid AiActionType", out failureReason);
+                }
+
+                switch (action.Type)
+                {
+                    case AiActionType.TrainUnit:
+                    {
+                        if (!Enum.IsDefined(typeof(UnitType), action.UnitType))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: invalid UnitType", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        var trainer = FindTrainerBuilding(localPlayerId, action.UnitType, simulatedExtraQueued, simulatedUpgradingIds);
+                        UnitData uData = trainer != null
+                            ? ResolveUnitData(trainer, action.UnitType, catalog)
+                            : (catalog != null ? catalog.GetUnitData(action.UnitType) : null);
+
+                        if (uData == null)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: UnitData missing for {action.UnitType}", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        AddCostToEstimate(estimate, uData.Cost);
+                        bool afforded = CheckAndDeduct(ref projectedWood, ref projectedIron, ref projectedFood, ref projectedGold, uData.Cost, deductOnFailure: collectAllDiagnostics);
+                        if (!afforded)
+                        {
+                            estimate.CanAffordResources = false;
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: insufficient resources for {uData.UnitName}", out failureReason))
+                                return false;
+                        }
+
+                        if (trainer == null)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no operational building with queue space can train {action.UnitType}", out failureReason))
+                                return false;
+                        }
+                        else
+                        {
+                            int trainerId = trainer.GetInstanceID();
+                            simulatedExtraQueued[trainerId] = GetDictValue(simulatedExtraQueued, trainerId) + 1;
+                        }
+
+                        if (techTier < uData.RequiredTier)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: {uData.UnitName} requires Tech Tier {uData.RequiredTier}", out failureReason))
+                                return false;
+                        }
+
+                        bool requiresWorker = trainer != null ? trainer.RequiresWorkerToTrain : action.UnitType != UnitType.Worker;
+                        if (requiresWorker)
+                        {
+                            int workersNeeded = Mathf.Max(1, uData.WorkerCost);
+                            estimate.RequiredConscriptedWorkers += workersNeeded;
+
+                            if (availableWorkers < workersNeeded)
+                            {
+                                estimate.HasEnoughWorkers = false;
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: {uData.UnitName} requires {workersNeeded} worker(s), only {availableWorkers} available", out failureReason))
+                                    return false;
+                            }
+                            availableWorkers = Mathf.Max(0, availableWorkers - workersNeeded);
+
+                            int extraPop = Mathf.Max(0, uData.PopulationCost - workersNeeded);
+                            if (extraPop > 0 && projectedPop + extraPop > maxPop)
+                            {
+                                estimate.HasPopulationSpace = false;
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: population cap reached ({projectedPop + extraPop}/{maxPop})", out failureReason))
+                                    return false;
+                            }
+                            projectedPop += extraPop;
+                            estimate.PopulationDelta += extraPop;
+                        }
+                        else
+                        {
+                            if (projectedPop + uData.PopulationCost > maxPop)
+                            {
+                                estimate.HasPopulationSpace = false;
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: population cap reached ({projectedPop + uData.PopulationCost}/{maxPop})", out failureReason))
+                                    return false;
+                            }
+                            projectedPop += uData.PopulationCost;
+                            estimate.PopulationDelta += uData.PopulationCost;
+                        }
+
+                        break;
+                    }
+
+                    case AiActionType.PlaceBuilding:
+                    {
+                        if (!Enum.IsDefined(typeof(BuildingType), action.BuildingType))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: invalid BuildingType", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        BuildingData bData = catalog != null ? catalog.GetBuildingData(action.BuildingType, 1) : null;
+                        if (bData == null || bData.Tier != 1 || bData.Prefab == null)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: Tier-1 BuildingData missing for {action.BuildingType}", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        AddCostToEstimate(estimate, bData.Cost);
+                        if (!CheckAndDeduct(ref projectedWood, ref projectedIron, ref projectedFood, ref projectedGold, bData.Cost, deductOnFailure: collectAllDiagnostics))
+                        {
+                            estimate.CanAffordResources = false;
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: insufficient resources for {bData.BuildingName}", out failureReason))
+                                return false;
+                        }
+
+                        if (techTier < bData.RequiredTier)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: {bData.BuildingName} requires Tech Tier {bData.RequiredTier}", out failureReason))
+                                return false;
+                        }
+
+                        if (!IsFiniteVector(action.TargetPosition))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: TargetPosition is not finite", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        Vector3 pos = action.TargetPosition;
+                        Vector3 extents = EstimatePrefabExtents(bData.Prefab);
+                        if (Mathf.Abs(pos.x) + extents.x > mapHalfExtent || Mathf.Abs(pos.z) + extents.z > mapHalfExtent)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: building placement is outside map bounds", out failureReason))
+                                return false;
+                        }
+
+                        if (fog != null && fog.IsEnabled)
+                        {
+                            bool explored = fog.IsExplored(pos)
+                                && fog.IsExplored(new Vector3(pos.x - extents.x, pos.y, pos.z - extents.z))
+                                && fog.IsExplored(new Vector3(pos.x + extents.x, pos.y, pos.z - extents.z))
+                                && fog.IsExplored(new Vector3(pos.x - extents.x, pos.y, pos.z + extents.z))
+                                && fog.IsExplored(new Vector3(pos.x + extents.x, pos.y, pos.z + extents.z));
+                            if (!explored)
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: placement location is unexplored in Fog of War", out failureReason))
+                                    return false;
+                            }
+                        }
+
+                        Vector3 checkCenter = new Vector3(pos.x, extents.y, pos.z);
+                        if (HasPlacementOverlap(checkCenter, extents, simulatedPlacements))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: placement overlaps an existing building, resource node, or planned building", out failureReason))
+                                return false;
+                        }
+
+                        simulatedPlacements.Add((checkCenter, extents));
+                        break;
+                    }
+
+                    case AiActionType.UpgradeBuilding:
+                    {
+                        if (!Enum.IsDefined(typeof(BuildingType), action.BuildingType))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: invalid BuildingType", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        var building = FindUpgradeableBuilding(localPlayerId, action.BuildingType, simulatedUpgradingIds);
+                        if (building == null)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no constructed upgradeable {action.BuildingType} found", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        BuildingData target = building.UpgradeTarget;
+                        AddCostToEstimate(estimate, target.Cost);
+
+                        if (!CheckAndDeduct(ref projectedWood, ref projectedIron, ref projectedFood, ref projectedGold, target.Cost, deductOnFailure: collectAllDiagnostics))
+                        {
+                            estimate.CanAffordResources = false;
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: insufficient resources to upgrade {action.BuildingType}", out failureReason))
+                                return false;
+                        }
+
+                        if (techTier < target.RequiredTier)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: upgrade to {target.BuildingName} requires Tech Tier {target.RequiredTier}", out failureReason))
+                                return false;
+                        }
+
+                        simulatedUpgradingIds.Add(building.GetInstanceID());
+                        break;
+                    }
+
+                    case AiActionType.AttackTarget:
+                    {
+                        if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: AttackTarget requires non-empty UnitInstanceIds", out failureReason))
+                                return false;
+                        }
+                        else
+                        {
+                            var units = ResolveUnits(localPlayerId, action.UnitInstanceIds);
+                            if (units.Count == 0)
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no alive friendly units matched UnitInstanceIds", out failureReason))
+                                    return false;
+                            }
+                        }
+
+                        if (action.TargetEntityInstanceId == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: TargetEntityInstanceId must be non-zero", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        var target = FindEntityByInstanceId(action.TargetEntityInstanceId);
+                        if (target == null || !target.IsAlive)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: target entity {action.TargetEntityInstanceId} does not exist or is dead", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        if (!target.IsEnemyOf(localPlayerId))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: target entity {action.TargetEntityInstanceId} is not an enemy", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        if (fog == null || !fog.IsEntityVisibleToPlayer(target, localPlayerId))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: target is not visible through Fog of War", out failureReason))
+                                return false;
+                        }
+
+                        break;
+                    }
+
+                    case AiActionType.MoveUnits:
+                    {
+                        if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: MoveUnits requires non-empty UnitInstanceIds", out failureReason))
+                                return false;
+                        }
+                        else
+                        {
+                            var units = ResolveUnits(localPlayerId, action.UnitInstanceIds);
+                            if (units.Count == 0)
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no alive friendly units matched UnitInstanceIds", out failureReason))
+                                    return false;
+                            }
+                        }
+
+                        if (!IsFiniteVector(action.TargetPosition))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: TargetPosition is not finite", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        if (Mathf.Abs(action.TargetPosition.x) > mapHalfExtent || Mathf.Abs(action.TargetPosition.z) > mapHalfExtent)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: TargetPosition is outside map bounds", out failureReason))
+                                return false;
+                        }
+
+                        break;
+                    }
+
+                    case AiActionType.StopUnits:
+                    {
+                        if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: StopUnits requires non-empty UnitInstanceIds", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        var units = ResolveUnits(localPlayerId, action.UnitInstanceIds);
+                        if (units.Count == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no alive friendly units matched UnitInstanceIds", out failureReason))
+                                return false;
+                        }
+                        break;
+                    }
+
+                    case AiActionType.AssignWorkersToResource:
+                    {
+                        if (!Enum.IsDefined(typeof(ResourceType), action.ResourceType))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: invalid ResourceType", out failureReason))
+                                return false;
+                            break;
+                        }
+
+                        if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: AssignWorkersToResource requires non-empty UnitInstanceIds", out failureReason))
+                                return false;
+                        }
+                        else
+                        {
+                            var units = ResolveUnits(localPlayerId, action.UnitInstanceIds);
+                            int eligibleWorkers = CountEligibleWorkers(units);
+                            if (eligibleWorkers == 0 || availableWorkers <= 0)
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no available non-conscripted worker in UnitInstanceIds", out failureReason))
+                                    return false;
+                            }
+                        }
+
+                        if (!HasAvailableResourceNode(action.ResourceType, localPlayerId, fog))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no explored {action.ResourceType} resource node with open slots", out failureReason))
+                                return false;
+                        }
+                        break;
+                    }
+
+                    case AiActionType.AssignWorkersToFarm:
+                    {
+                        if (action.UnitInstanceIds == null || action.UnitInstanceIds.Count == 0)
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: AssignWorkersToFarm requires non-empty UnitInstanceIds", out failureReason))
+                                return false;
+                        }
+                        else
+                        {
+                            var units = ResolveUnits(localPlayerId, action.UnitInstanceIds);
+                            int eligibleWorkers = CountEligibleWorkers(units);
+                            if (eligibleWorkers == 0 || availableWorkers <= 0)
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no available non-conscripted worker in UnitInstanceIds", out failureReason))
+                                    return false;
+                            }
+                        }
+
+                        if (!HasAvailableFarm(localPlayerId))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no operational farm with available slots", out failureReason))
+                                return false;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            estimate.ProjectedPopulation = projectedPop;
+            estimate.IsValid = estimate.MissingPrerequisites.Count == 0;
+            if (!estimate.IsValid)
+            {
+                estimate.FailureReason = estimate.MissingPrerequisites[0];
+                failureReason = estimate.FailureReason;
+            }
+            return estimate.IsValid;
+        }
+
+        private static bool Fail(PlanCostEstimate estimate, string reason, out string failureReason)
+        {
+            failureReason = reason;
+            estimate.IsValid = false;
+            estimate.FailureReason = reason;
+            estimate.MissingPrerequisites.Add(reason);
+            return false;
+        }
+
+        private static bool RecordOrFail(bool collectAllDiagnostics, PlanCostEstimate estimate, string reason, out string failureReason)
+        {
+            estimate.MissingPrerequisites.Add(reason);
+            if (string.IsNullOrEmpty(estimate.FailureReason))
+            {
+                estimate.FailureReason = reason;
+            }
+
+            if (!collectAllDiagnostics)
+            {
+                failureReason = reason;
+                estimate.IsValid = false;
+                return false;
+            }
+
+            failureReason = null;
+            return true;
+        }
+
+        private static void AddCostToEstimate(PlanCostEstimate estimate, ResourceCost cost)
+        {
+            if (cost == null) return;
+            estimate.TotalWood += cost.Wood;
+            estimate.TotalIron += cost.Iron;
+            estimate.TotalFood += cost.Food;
+            estimate.TotalGold += cost.Gold;
+        }
+
+        private static bool CheckAndDeduct(ref int w, ref int i, ref int f, ref int g, ResourceCost cost, bool deductOnFailure = false)
         {
             if (cost == null) return true;
-            if (w < cost.Wood || i < cost.Iron || f < cost.Food || g < cost.Gold) return false;
+            bool ok = w >= cost.Wood && i >= cost.Iron && f >= cost.Food && g >= cost.Gold;
+            if (!ok && !deductOnFailure) return false;
             w -= cost.Wood;
             i -= cost.Iron;
             f -= cost.Food;
             g -= cost.Gold;
-            return true;
+            return ok;
         }
 
-        private static BuildingController FindTrainerBuilding(int playerId, UnitType unitType)
+        private static int CountLivingNonConscriptedWorkers(int playerId)
+        {
+            int count = 0;
+            var workers = EntityRegistry.AllWorkers;
+            for (int i = 0; i < workers.Count; i++)
+            {
+                var w = workers[i];
+                if (w != null && w.IsAlive && !w.IsConscripted && w.gameObject.activeInHierarchy && w.BelongsTo(playerId))
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static int CountEligibleWorkers(List<UnitController> units)
+        {
+            int count = 0;
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (units[i] is WorkerController w && !w.IsConscripted)
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static int GetDictValue(Dictionary<int, int> dict, int key)
+        {
+            return dict != null && dict.TryGetValue(key, out int val) ? val : 0;
+        }
+
+        private static UnitData ResolveUnitData(BuildingController building, UnitType unitType, RtsNetworkCatalog catalog)
+        {
+            var trainable = building?.BuildingData?.TrainableUnits;
+            if (trainable != null)
+            {
+                for (int i = 0; i < trainable.Length; i++)
+                {
+                    if (trainable[i] != null && trainable[i].Type == unitType)
+                        return trainable[i];
+                }
+            }
+            return catalog != null ? catalog.GetUnitData(unitType) : null;
+        }
+
+        private static BuildingController FindTrainerBuilding(
+            int playerId,
+            UnitType unitType,
+            Dictionary<int, int> simulatedExtraQueued,
+            HashSet<int> simulatedUpgradingIds)
         {
             var buildings = EntityRegistry.AllBuildings;
             for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
                 if (b == null || !b.IsAlive || !b.CanTrainUnits || !b.BelongsTo(playerId)) continue;
+                if (b.IsUpgrading) continue;
+                if (simulatedUpgradingIds != null && simulatedUpgradingIds.Contains(b.GetInstanceID())) continue;
+
+                int qCount = b.ProductionQueueCount + GetDictValue(simulatedExtraQueued, b.GetInstanceID());
+                if (b.MaxProductionQueue > 0 && qCount >= b.MaxProductionQueue) continue;
+
                 var trainable = b.BuildingData?.TrainableUnits;
                 if (trainable == null) continue;
                 for (int t = 0; t < trainable.Length; t++)
@@ -246,14 +1121,18 @@ namespace RTS.AI
             return null;
         }
 
-        private static BuildingController FindUpgradeableBuilding(int playerId, BuildingType buildingType)
+        private static BuildingController FindUpgradeableBuilding(
+            int playerId,
+            BuildingType buildingType,
+            HashSet<int> simulatedUpgradingIds)
         {
             var buildings = EntityRegistry.AllBuildings;
             for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
-                if (b != null && b.IsAlive && b.IsConstructed && !b.IsUpgrading &&
-                    b.BelongsTo(playerId) && b.BuildingType == buildingType && b.UpgradeTarget != null)
+                if (b == null || !b.IsAlive || !b.IsConstructed || b.IsUpgrading) continue;
+                if (simulatedUpgradingIds != null && simulatedUpgradingIds.Contains(b.GetInstanceID())) continue;
+                if (b.BelongsTo(playerId) && b.BuildingType == buildingType && b.UpgradeTarget != null)
                 {
                     return b;
                 }
@@ -261,19 +1140,95 @@ namespace RTS.AI
             return null;
         }
 
+        private static bool HasAvailableResourceNode(ResourceType resourceType, int playerId, FogOfWarManager fog)
+        {
+            bool checkLocalFog = fog != null && fog.IsEnabled && playerId == fog.LocalPlayerId;
+            var allNodes = EntityRegistry.AllResourceNodes;
+            for (int i = 0; i < allNodes.Count; i++)
+            {
+                var n = allNodes[i];
+                if (n == null || n.IsDepleted || !n.HasAvailableSlots) continue;
+                if (n.ResourceType != resourceType) continue;
+                if (checkLocalFog && !fog.IsExplored(n.transform.position)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool HasAvailableFarm(int playerId)
+        {
+            var buildings = EntityRegistry.AllBuildings;
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                var b = buildings[i];
+                if (b == null || !b.IsAlive || !b.BelongsTo(playerId)) continue;
+                var farm = b.GetComponent<FarmController>();
+                if (farm != null && farm.IsOperational && farm.HasAvailableSlots)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasPlacementOverlap(Vector3 checkCenter, Vector3 extents, List<(Vector3 center, Vector3 extents)> simulatedPlacements)
+        {
+            const float margin = 0.25f;
+            var hits = Physics.OverlapBox(checkCenter, extents + Vector3.one * margin, Quaternion.identity, ~0, QueryTriggerInteraction.Collide);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                if (hits[i] == null) continue;
+                if (hits[i].GetComponentInParent<BuildingController>() != null ||
+                    hits[i].GetComponentInParent<ResourceNode>() != null)
+                {
+                    return true;
+                }
+            }
+
+            for (int i = 0; i < simulatedPlacements.Count; i++)
+            {
+                var p = simulatedPlacements[i];
+                if (Mathf.Abs(checkCenter.x - p.center.x) < (extents.x + p.extents.x + margin) &&
+                    Mathf.Abs(checkCenter.z - p.center.z) < (extents.z + p.extents.z + margin))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static Vector3 EstimatePrefabExtents(GameObject prefab)
+        {
+            var box = prefab.GetComponentInChildren<BoxCollider>();
+            if (box != null)
+            {
+                Vector3 s = box.transform.localScale;
+                return new Vector3(
+                    Mathf.Abs(box.size.x * s.x) * 0.5f,
+                    Mathf.Abs(box.size.y * s.y) * 0.5f,
+                    Mathf.Abs(box.size.z * s.z) * 0.5f);
+            }
+            Vector3 ls = prefab.transform.localScale;
+            return new Vector3(Mathf.Abs(ls.x) * 0.5f, Mathf.Abs(ls.y) * 0.5f, Mathf.Abs(ls.z) * 0.5f);
+        }
+
+        private static bool IsFiniteVector(Vector3 v)
+        {
+            return !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
+                   !float.IsNaN(v.y) && !float.IsInfinity(v.y) &&
+                   !float.IsNaN(v.z) && !float.IsInfinity(v.z);
+        }
+
         private static List<UnitController> ResolveUnits(int playerId, List<int> ids)
         {
             var result = new List<UnitController>();
-            var all = EntityRegistry.AllUnits;
             if (ids == null || ids.Count == 0)
             {
-                for (int i = 0; i < all.Count; i++)
-                {
-                    if (all[i] != null && all[i].IsAlive && all[i].BelongsTo(playerId)) result.Add(all[i]);
-                }
                 return result;
             }
 
+            var all = EntityRegistry.AllUnits;
             var idSet = new HashSet<int>(ids);
             for (int i = 0; i < all.Count; i++)
             {
