@@ -177,14 +177,14 @@ namespace RTS.Buildings
             ApplyConstructionTint(false);
             ApplyConstructedEffects(buildingData); // e.g. +population for houses
 
-            // Update pathfinding obstacles immediately and push/teleport any units standing inside
-            // newly solidified buildings (walkable buildings like Farms don't block or evict units).
+            // Update pathfinding obstacles incrementally (O(1) local clearance stamp) and push/teleport any units
+            // standing inside newly solidified buildings (walkable buildings like Farms don't block or evict units).
             if (Application.isPlaying)
             {
                 var pf = PathfindingManager.GetOrCreate();
-                pf.RefreshObstacles(force: true);
                 if (!IsWalkable)
                 {
+                    pf.NotifyObstacleAdded(gameObject, preferCircle: false);
                     pf.EvictUnitsFromBuilding(this);
                 }
             }
@@ -402,8 +402,10 @@ namespace RTS.Buildings
             var busyWorkers = new List<WorkerController>();
 
             Vector3 here = transform.position;
-            foreach (var w in FindObjectsByType<WorkerController>(FindObjectsSortMode.None))
+            var allWorkers = EntityRegistry.AllWorkers;
+            for (int i = 0; i < allWorkers.Count; i++)
             {
+                var w = allWorkers[i];
                 if (w == null || !w.IsAlive || w.IsConscripted || !w.gameObject.activeInHierarchy) continue;
                 if (!w.BelongsTo(ownerPlayerId)) continue;
 
@@ -671,14 +673,17 @@ namespace RTS.Buildings
             productionQueue.Clear();
 
             base.Die();
-            PathfindingManager.Instance?.NotifyObstaclesChanged();
+            PathfindingManager.Instance?.NotifyObstacleRemoved(gameObject);
             Destroy(gameObject, 0.5f);
         }
 
         protected override void OnDestroy()
         {
             base.OnDestroy();
-            PathfindingManager.Instance?.NotifyObstaclesChanged();
+            if (Application.isPlaying)
+            {
+                PathfindingManager.Instance?.NotifyObstacleRemoved(gameObject);
+            }
         }
 
         #endregion

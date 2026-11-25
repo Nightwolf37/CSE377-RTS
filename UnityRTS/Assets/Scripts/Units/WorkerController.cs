@@ -44,8 +44,16 @@ namespace RTS.Units
         [Tooltip("When enabled, free idle workers casually stroll around the Town Center and Houses.")]
         [SerializeField] private bool wanderWhenIdle = true;
         [SerializeField] private float idleWanderSpeedScale = 0.55f;
-        [SerializeField] private float minIdlePause = 1.5f;
-        [SerializeField] private float maxIdlePause = 4.0f;
+        [SerializeField] private float minIdlePause = 6.0f;
+        [SerializeField] private float maxIdlePause = 14.0f;
+
+        private static PlayerEconomy cachedLocalEconomy;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetWorkerStatics()
+        {
+            cachedLocalEconomy = null;
+        }
 
         private float nextWanderTime = 0f;
         private bool wasMovingLastFrame = false;
@@ -81,9 +89,15 @@ namespace RTS.Units
         protected override void Awake()
         {
             base.Awake();
-            economy = FindFirstObjectByType<PlayerEconomy>();
-            townCenter = FindTownCenter();
+            if (cachedLocalEconomy == null) cachedLocalEconomy = FindFirstObjectByType<PlayerEconomy>();
+            economy = cachedLocalEconomy;
             nextWanderTime = Time.time + Random.Range(minIdlePause, maxIdlePause);
+        }
+
+        public override void Initialize(UnitData data, int playerId)
+        {
+            base.Initialize(data, playerId);
+            townCenter = FindTownCenter();
         }
 
         protected override void Update()
@@ -126,15 +140,27 @@ namespace RTS.Units
 
         private BuildingController FindTownCenter()
         {
-            BuildingController fallback = null;
-            foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
+            int targetOwner = ownerPlayerId >= 0 ? ownerPlayerId : 0;
+            BuildingController bestTc = null;
+            float bestDistSq = float.MaxValue;
+            Vector3 here = transform.position;
+
+            var buildings = RTS.Core.EntityRegistry.AllBuildings;
+            for (int i = 0; i < buildings.Count; i++)
             {
-                if (b == null || !b.IsAlive) continue;
-                if (ownerPlayerId >= 0 && !b.BelongsTo(ownerPlayerId)) continue;
-                if (b.BuildingType == BuildingType.TownCenter) return b;
-                if (fallback == null) fallback = b;
+                var b = buildings[i];
+                if (b == null || !b.IsAlive || !b.IsConstructed) continue;
+                if (!b.BelongsTo(targetOwner)) continue;
+                if (b.BuildingType != BuildingType.TownCenter) continue;
+
+                float dSq = (b.transform.position - here).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestTc = b;
+                }
             }
-            return fallback;
+            return bestTc;
         }
 
         #region Commands
@@ -178,6 +204,14 @@ namespace RTS.Units
             CancelCurrentTask(dropCarried: true);
             nextWanderTime = Time.time + maxIdlePause;
             base.MoveTo(destination, arrivalFacingDirection);
+        }
+
+        /// <summary>A precomputed Flow Field formation order cancels whatever the worker was doing.</summary>
+        public override void ApplyPrecomputedMovePath(Vector3 destination, System.Collections.Generic.List<Vector3> precomputedWaypoints, Vector3? arrivalFacing = null)
+        {
+            CancelCurrentTask(dropCarried: true);
+            nextWanderTime = Time.time + maxIdlePause;
+            base.ApplyPrecomputedMovePath(destination, precomputedWaypoints, arrivalFacing);
         }
 
         /// <summary>A manual target-move order cancels whatever the worker was doing.</summary>
@@ -404,7 +438,8 @@ namespace RTS.Units
 
         private IEnumerator DeliverCarriedToTownCenter()
         {
-            if (townCenter == null || !townCenter.IsAlive) townCenter = FindTownCenter();
+            if (townCenter == null || !townCenter.IsAlive || !townCenter.BelongsTo(ownerPlayerId))
+                townCenter = FindTownCenter();
             if (carryingAmount <= 0 || townCenter == null) yield break;
 
             float retryAt = 0f;
@@ -589,8 +624,10 @@ namespace RTS.Units
         private ResourceNode FindNearestNode(ResourceType type)
         {
             var candidates = new System.Collections.Generic.List<ResourceNode>();
-            foreach (var n in FindObjectsByType<ResourceNode>(FindObjectsSortMode.None))
+            var allNodes = RTS.Core.EntityRegistry.AllResourceNodes;
+            for (int i = 0; i < allNodes.Count; i++)
             {
+                var n = allNodes[i];
                 if (n == null || n.IsDepleted || !n.HasAvailableSlots) continue;
                 if (n.ResourceType != type) continue;
                 candidates.Add(n);
@@ -602,9 +639,10 @@ namespace RTS.Units
             candidates.Sort((a, b) =>
                 (a.transform.position - here).sqrMagnitude.CompareTo((b.transform.position - here).sqrMagnitude));
 
-            // Pick the closest tree/node that is actually reachable (so lumberjacks peel dense forests from the outside in)
+            // Pick the closest tree/node that is actually reachable (cap probes to closest 12 so dense forests stay O(1))
             var pf = PathfindingManager.GetOrCreate();
-            for (int i = 0; i < candidates.Count; i++)
+            int probeLimit = Mathf.Min(candidates.Count, 12);
+            for (int i = 0; i < probeLimit; i++)
             {
                 if (pf.CanWorkerReachResourceNode(here, candidates[i], agentRadius, gatherRange))
                 {

@@ -363,8 +363,11 @@ namespace RTS.DebugTools
             if (selectedMilitaryBuilding != null && selectedMilitaryBuilding.IsAlive && selectedMilitaryBuilding.IsConstructed && selectedMilitaryBuilding.BelongsTo(0))
                 return selectedMilitaryBuilding;
 
-            foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
+            var allBuildings = EntityRegistry.AllBuildings;
+            for (int bi = 0; bi < allBuildings.Count; bi++)
             {
+                var b = allBuildings[bi];
+                if (b == null) continue;
                 if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(0) && IsMilitaryBuilding(b))
                 {
                     selectedMilitaryBuilding = b;
@@ -820,16 +823,17 @@ namespace RTS.DebugTools
             {
                 if (isRmbDraggingFormation)
                 {
-                    // Commit the exact previewed per-type formation & facing direction!
+                    // Commit the exact previewed per-type formation & facing direction (uses shared Flow Field for >= 6 units!)
                     var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
                     if (selected != null && selected.Count > 0)
                     {
                         int effectiveWidth = Mathf.Clamp(formationLineWidth, 1, GetMaxUnitTypeGroupSize(selected));
                         ComputeFormationSlots(selected, rmbAnchorWorld, rmbFacingDir, effectiveWidth, formationOrderedUnits, formationPreviewSlots);
-                        for (int i = 0; i < formationOrderedUnits.Count && i < formationPreviewSlots.Count; i++)
-                        {
-                            formationOrderedUnits[i].MoveTo(formationPreviewSlots[i], rmbFacingDir);
-                        }
+                        PathfindingManager.GetOrCreate().IssueGroupFormationMove(
+                            formationOrderedUnits,
+                            formationPreviewSlots,
+                            rmbAnchorWorld,
+                            rmbFacingDir);
                         lastMessage = formationOrderedUnits.Count == 1
                             ? "Moving & facing direction"
                             : $"Moving {formationOrderedUnits.Count} units in formation (line width {effectiveWidth})";
@@ -891,10 +895,7 @@ namespace RTS.DebugTools
             var slots = new List<Vector3>(count);
             ComputeFormationSlots(units, center, forward, effectiveWidth, ordered, slots);
 
-            for (int i = 0; i < ordered.Count && i < slots.Count; i++)
-            {
-                ordered[i].MoveTo(slots[i], forward);
-            }
+            PathfindingManager.GetOrCreate().IssueGroupFormationMove(ordered, slots, center, forward);
         }
 
         private static int GetMaxUnitTypeGroupSize(IReadOnlyList<UnitController> units)
@@ -1308,8 +1309,11 @@ namespace RTS.DebugTools
                 fontSize = 12
             };
 
-            foreach (var b in FindObjectsByType<BuildingController>(FindObjectsSortMode.None))
+            var allBuildings = EntityRegistry.AllBuildings;
+            for (int bi = 0; bi < allBuildings.Count; bi++)
             {
+                var b = allBuildings[bi];
+                if (b == null) continue;
                 if (b.NeedsBuilderWork)
                 {
                     float labelHeight = b.BuildingType == BuildingType.Farm ? 1.4f : 2.8f;
@@ -1382,11 +1386,12 @@ namespace RTS.DebugTools
 
             var fogLabels = FogOfWarManager.Instance;
 
-            // Floating labels above discovered Iron & Gold veins showing remaining ore and worker slots
-            foreach (var n in FindObjectsByType<ResourceNode>(FindObjectsSortMode.None))
+            // Floating labels above discovered Iron & Gold veins (iterates only 34 veins via EntityRegistry, NOT 750 trees!)
+            var veins = EntityRegistry.AllMineralVeins;
+            for (int vi = 0; vi < veins.Count; vi++)
             {
-                if (n.IsDepleted) continue;
-                if (n.ResourceType != ResourceType.Iron && n.ResourceType != ResourceType.Gold) continue;
+                var n = veins[vi];
+                if (n == null || n.IsDepleted) continue;
                 if (fogLabels != null && fogLabels.IsEnabled && !fogLabels.IsExplored(n.transform.position)) continue;
 
                 Vector3 nsp = mainCamera.WorldToScreenPoint(n.transform.position + Vector3.up * 1.6f);
@@ -1403,8 +1408,10 @@ namespace RTS.DebugTools
                 alignment = TextAnchor.MiddleCenter,
                 fontSize = 11
             };
-            foreach (var d in FindObjectsByType<CombatTestDummy>(FindObjectsSortMode.None))
+            var dummies = EntityRegistry.AllTestDummies;
+            for (int di = 0; di < dummies.Count; di++)
             {
+                var d = dummies[di];
                 if (d == null || !d.IsAlive) continue;
                 if (fogLabels != null && fogLabels.IsEnabled && !fogLabels.IsEntityVisibleToLocalPlayer(d)) continue;
 

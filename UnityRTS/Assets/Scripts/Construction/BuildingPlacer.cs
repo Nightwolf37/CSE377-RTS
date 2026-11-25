@@ -1,6 +1,7 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 using RTS.Buildings;
+using RTS.Core;
 using RTS.Data;
 using RTS.Economy;
 
@@ -30,6 +31,7 @@ namespace RTS.Construction
         private Vector3 boundsExtents;
         private bool isPlacing;
         private bool isValidPlacement;
+        private bool blockedByFogOfWar;
 
         public bool IsPlacing => isPlacing;
         public BuildingData CurrentBuildingData => currentBuildingData;
@@ -67,10 +69,13 @@ namespace RTS.Construction
             ghost = Instantiate(data.Prefab);
             ghost.name = $"{data.BuildingName}_Ghost";
 
-            // The ghost must be inert: no logic, and NO colliders (otherwise it blocks its own
-            // overlap check and its own mouse raycast). Disable before activating in case the
-            // source template is an inactive runtime GameObject.
-            foreach (var mb in ghost.GetComponentsInChildren<MonoBehaviour>(true)) mb.enabled = false;
+            // The ghost must be completely inert: no logic (never registers as a building or reveals Fog of War),
+            // and NO colliders (otherwise it blocks its own overlap check and its own mouse raycast).
+            foreach (var mb in ghost.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                mb.enabled = false;
+                Destroy(mb);
+            }
             foreach (var col in ghost.GetComponentsInChildren<Collider>(true)) col.enabled = false;
             if (!ghost.activeSelf) ghost.SetActive(true);
 
@@ -90,7 +95,13 @@ namespace RTS.Construction
         public bool TryConfirmPlacement(out string message)
         {
             if (!isPlacing || ghost == null) { message = "Not placing anything"; return false; }
-            if (!isValidPlacement) { message = "Can't build there (blocked)"; return false; }
+            if (!isValidPlacement)
+            {
+                message = blockedByFogOfWar
+                    ? "Can't build in unexplored area (scout it first)"
+                    : "Can't build there (blocked)";
+                return false;
+            }
 
             var data = currentBuildingData;
             if (!economy.CanAfford(data.Cost))
@@ -151,6 +162,25 @@ namespace RTS.Construction
 
         private bool IsAreaFree(Vector3 center)
         {
+            blockedByFogOfWar = false;
+
+            // Only discovered (Explored or Visible) areas may be built on when Fog of War is active
+            var fog = FogOfWarManager.Instance;
+            if (fog != null && fog.IsEnabled)
+            {
+                float ex = boundsExtents.x;
+                float ez = boundsExtents.z;
+                if (!fog.IsExplored(center) ||
+                    !fog.IsExplored(new Vector3(center.x - ex, center.y, center.z - ez)) ||
+                    !fog.IsExplored(new Vector3(center.x + ex, center.y, center.z - ez)) ||
+                    !fog.IsExplored(new Vector3(center.x - ex, center.y, center.z + ez)) ||
+                    !fog.IsExplored(new Vector3(center.x + ex, center.y, center.z + ez)))
+                {
+                    blockedByFogOfWar = true;
+                    return false;
+                }
+            }
+
             // QueryTriggerInteraction.Collide ensures we also detect unbuilt construction sites
             // (whose colliders are triggers until construction completes) so blueprints can't overlap.
             var hits = Physics.OverlapBox(center, boundsExtents + Vector3.one * overlapMargin,

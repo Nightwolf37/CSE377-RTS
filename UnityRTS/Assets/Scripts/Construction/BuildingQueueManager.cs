@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using RTS.Buildings;
+using RTS.Core;
 using RTS.Pathfinding;
 using RTS.Units;
 
@@ -198,7 +199,7 @@ namespace RTS.Construction
                 if (!job.IsUnreachable && job.AssignedCount < MaxWorkersPerBuilding) { anyNeed = true; break; }
             if (!anyNeed) return;
 
-            var workers = FindObjectsByType<WorkerController>(FindObjectsSortMode.None);
+            var workers = EntityRegistry.AllWorkers;
 
             foreach (var job in jobs)
             {
@@ -210,8 +211,11 @@ namespace RTS.Construction
                 Vector3 site = job.Building.transform.position;
                 int siteOwner = job.Building.OwnerPlayerId;
                 var free = new List<WorkerController>();
-                foreach (var w in workers)
+                for (int i = 0; i < workers.Count; i++)
+                {
+                    var w = workers[i];
                     if (w != null && w.IsFree && w.BelongsTo(siteOwner)) free.Add(w);
+                }
 
                 free.Sort((a, b) =>
                     (a.transform.position - site).sqrMagnitude.CompareTo((b.transform.position - site).sqrMagnitude));

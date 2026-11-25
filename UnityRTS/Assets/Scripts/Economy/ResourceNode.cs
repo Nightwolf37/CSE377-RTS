@@ -1,6 +1,7 @@
 using UnityEngine;
 using System.Collections.Generic;
 using System.Linq;
+using RTS.Core;
 using RTS.Pathfinding;
 
 namespace RTS.Economy
@@ -65,14 +66,35 @@ namespace RTS.Economy
             gatherRatePerWorker = Mathf.Max(0.1f, gatherRate);
         }
 
+        private void OnEnable()
+        {
+            EntityRegistry.RegisterResourceNode(this);
+        }
+
+        private void OnDisable()
+        {
+            EntityRegistry.UnregisterResourceNode(this);
+            if (Application.isPlaying)
+            {
+                PathfindingManager.Instance?.NotifyObstacleRemoved(gameObject);
+            }
+        }
+
         private void Start()
         {
-            PathfindingManager.Instance?.NotifyObstaclesChanged();
+            if (Application.isPlaying)
+            {
+                PathfindingManager.Instance?.NotifyObstacleAdded(gameObject, preferCircle: true);
+            }
         }
 
         private void OnDestroy()
         {
-            PathfindingManager.Instance?.NotifyObstaclesChanged();
+            EntityRegistry.UnregisterResourceNode(this);
+            if (Application.isPlaying)
+            {
+                PathfindingManager.Instance?.NotifyObstacleRemoved(gameObject);
+            }
         }
 
         private void GenerateDefaultSlotPositions()
@@ -273,7 +295,7 @@ namespace RTS.Economy
 
         #region Debug
 
-        private void OnDrawGizmos()
+        private void OnDrawGizmosSelected()
         {
             // Draw resource node indicator
             Gizmos.color = GetResourceColor();

@@ -19,13 +19,14 @@ namespace RTS.Units
     [RequireComponent(typeof(Rigidbody))]
     public class UnitController : RtsEntity
     {
-        private static readonly List<UnitController> ActiveUnits = new List<UnitController>();
+        private const int UnitPhysicsLayer = 7;
+        private static bool unitLayerCollisionConfigured = false;
         private static PhysicsMaterial sharedFrictionlessMaterial;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
         {
-            ActiveUnits.Clear();
+            unitLayerCollisionConfigured = false;
             sharedFrictionlessMaterial = null;
         }
 
@@ -122,63 +123,47 @@ namespace RTS.Units
             DetectAgentRadius();
         }
 
-        private void OnEnable()
+        protected override void OnEnable()
         {
-            RegisterAndIgnoreUnitCollisions();
+            base.OnEnable();
+            ConfigureUnitNoSelfCollisionLayer();
         }
 
-        private void OnDisable()
+        protected override void OnDisable()
         {
-            ActiveUnits.Remove(this);
+            base.OnDisable();
         }
 
         protected override void OnDestroy()
         {
-            ActiveUnits.Remove(this);
             base.OnDestroy();
         }
 
         /// <summary>
-        /// Disables physics collisions between this unit and all other active units (workers & troops),
-        /// while preserving collisions with ground, buildings, trees, and mouse raycasts for selection.
+        /// Places all units on a dedicated physics layer whose self-collision is disabled once in O(1),
+        /// eliminating O(N^2) pairwise Physics.IgnoreCollision overhead when spawning large armies.
+        /// Units still collide normally with ground, buildings, trees, veins, and mouse selection raycasts.
         /// </summary>
-        private void RegisterAndIgnoreUnitCollisions()
+        private void ConfigureUnitNoSelfCollisionLayer()
         {
-            if (unitColliders == null || unitColliders.Length == 0)
+            if (!unitLayerCollisionConfigured)
             {
-                unitColliders = GetComponentsInChildren<Collider>();
+                Physics.IgnoreLayerCollision(UnitPhysicsLayer, UnitPhysicsLayer, true);
+                unitLayerCollisionConfigured = true;
             }
 
-            for (int i = ActiveUnits.Count - 1; i >= 0; i--)
+            if (gameObject.layer != UnitPhysicsLayer)
             {
-                var other = ActiveUnits[i];
-                if (other == null)
-                {
-                    ActiveUnits.RemoveAt(i);
-                    continue;
-                }
-                if (other == this) continue;
-
-                IgnoreCollidersBetween(unitColliders, other.unitColliders);
-            }
-
-            if (!ActiveUnits.Contains(this))
-            {
-                ActiveUnits.Add(this);
+                SetLayerRecursively(transform, UnitPhysicsLayer);
             }
         }
 
-        private static void IgnoreCollidersBetween(Collider[] a, Collider[] b)
+        private static void SetLayerRecursively(Transform root, int layer)
         {
-            if (a == null || b == null) return;
-            for (int i = 0; i < a.Length; i++)
+            root.gameObject.layer = layer;
+            for (int i = 0; i < root.childCount; i++)
             {
-                if (a[i] == null) continue;
-                for (int j = 0; j < b.Length; j++)
-                {
-                    if (b[j] == null) continue;
-                    Physics.IgnoreCollision(a[i], b[j], true);
-                }
+                SetLayerRecursively(root.GetChild(i), layer);
             }
         }
 
@@ -277,6 +262,50 @@ namespace RTS.Units
         public virtual void MoveTo(Vector3 destination, Vector3 arrivalFacingDirection)
         {
             MoveToWithFacing(destination, arrivalFacingDirection);
+        }
+
+        /// <summary>
+        /// Applies a precomputed group Flow Field path directly without running a per-unit A* search.
+        /// Used by PathfindingManager.IssueGroupFormationMove for large armies.
+        /// </summary>
+        public virtual void ApplyPrecomputedMovePath(Vector3 destination, List<Vector3> precomputedWaypoints, Vector3? arrivalFacing = null)
+        {
+            StopGathering();
+            ClearCombatTarget();
+            isManualMoveOrder = true;
+
+            if (arrivalFacing.HasValue)
+            {
+                Vector3 f = arrivalFacing.Value;
+                f.y = 0f;
+                hasDesiredArrivalFacing = f.sqrMagnitude > 1e-4f;
+                if (hasDesiredArrivalFacing) desiredArrivalFacing = f.normalized;
+            }
+            else
+            {
+                hasDesiredArrivalFacing = false;
+            }
+
+            moveDestination = destination;
+            moveTargetObject = null;
+            moveDesiredRange = 0f;
+            moveSpeedScale = 1f;
+
+            activePath.Clear();
+            if (precomputedWaypoints != null)
+            {
+                for (int i = 0; i < precomputedWaypoints.Count; i++)
+                {
+                    activePath.Add(precomputedWaypoints[i]);
+                }
+            }
+
+            currentWaypointIndex = 0;
+            pathObstacleVersion = PathfindingManager.Instance != null ? PathfindingManager.Instance.ObstacleVersion : 0;
+            lastRepathTime = Time.time;
+            stuckAnchorPos = transform.position;
+            stuckTimer = 0f;
+            isMoving = activePath.Count > 0;
         }
 
         private void MoveToWithFacing(Vector3 destination, Vector3? arrivalFacing)
@@ -420,6 +449,7 @@ namespace RTS.Units
         /// </summary>
         public void StopMovement()
         {
+            pathRequestNonce++;
             isMoving = false;
             isManualMoveOrder = false;
             activePath.Clear();
@@ -434,40 +464,53 @@ namespace RTS.Units
             }
         }
 
+        private int pathRequestNonce = 0;
+        private readonly List<RtsEntity> aggroQueryBuffer = new List<RtsEntity>(32);
+
         private void ComputePath()
         {
             var mgr = PathfindingManager.GetOrCreate();
             Vector3 goalPos = moveTargetObject != null ? moveTargetObject.transform.position : moveDestination;
             lastTargetObjectPos = goalPos;
 
-            activePath.Clear();
-            mgr.FindPath(
+            int requestId = ++pathRequestNonce;
+            int priority = isManualMoveOrder ? 0 : (moveSpeedScale < 0.9f ? 2 : 1);
+
+            mgr.RequestPath(
+                this,
                 transform.position,
                 goalPos,
                 agentRadius,
                 moveTargetObject,
                 moveDesiredRange,
-                this,
-                activePath);
-
-            currentWaypointIndex = 0;
-            pathObstacleVersion = mgr.ObstacleVersion;
-            lastRepathTime = Time.time;
-            stuckAnchorPos = transform.position;
-            stuckTimer = 0f;
-
-            if (activePath.Count == 0)
-            {
-                isMoving = false;
-                if (rb != null)
+                (reached, waypoints) =>
                 {
-                    rb.linearVelocity = new Vector3(0f, rb.linearVelocity.y, 0f);
-                }
-            }
-            else
-            {
-                isMoving = true;
-            }
+                    // Ignore stale async callback if a newer order replaced this one or unit died
+                    if (requestId != pathRequestNonce || !IsAlive) return;
+
+                    activePath.Clear();
+                    for (int i = 0; i < waypoints.Count; i++) activePath.Add(waypoints[i]);
+
+                    currentWaypointIndex = 0;
+                    pathObstacleVersion = mgr.ObstacleVersion;
+                    lastRepathTime = Time.time;
+                    stuckAnchorPos = transform.position;
+                    stuckTimer = 0f;
+
+                    if (activePath.Count == 0)
+                    {
+                        isMoving = false;
+                        if (rb != null)
+                        {
+                            rb.linearVelocity = new Vector3(0f, rb.linearVelocity.y, 0f);
+                        }
+                    }
+                    else
+                    {
+                        isMoving = true;
+                    }
+                },
+                priority);
         }
 
         private void UpdateMovement()
@@ -716,10 +759,10 @@ namespace RTS.Units
             float bestGap = maxRange;
 
             var fog = FogOfWarManager.Instance;
-            var entities = FindObjectsByType<RtsEntity>(FindObjectsSortMode.None);
-            for (int i = 0; i < entities.Length; i++)
+            EntityRegistry.QueryEntitiesInRadius(transform.position, maxRange, aggroQueryBuffer);
+            for (int i = 0; i < aggroQueryBuffer.Count; i++)
             {
-                var entity = entities[i];
+                var entity = aggroQueryBuffer[i];
                 if (entity == null || entity == this || !entity.IsAlive) continue;
                 if (!entity.IsEnemyOf(ownerPlayerId)) continue;
                 if (fog != null && fog.IsEnabled && !fog.IsEntityVisibleToPlayer(entity, ownerPlayerId)) continue;

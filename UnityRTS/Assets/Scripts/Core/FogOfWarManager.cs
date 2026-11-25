@@ -74,8 +74,10 @@ namespace RTS.Core
         private bool forceFullRefresh = true;
         private bool isRevealedAll = false;
 
-        // Cache of original colors for explored-shroud dimming via MaterialPropertyBlock
-        private readonly Dictionary<Renderer, Color> cachedBaseColors = new Dictionary<Renderer, Color>();
+        // Cache of original colors & renderers (avoids per-tick GetComponentsInChildren allocations across 750+ trees)
+        private readonly Dictionary<Renderer, Color> cachedBaseColors = new Dictionary<Renderer, Color>(1024);
+        private readonly Dictionary<int, Renderer[]> cachedRenderersById = new Dictionary<int, Renderer[]>(1024);
+        private readonly Dictionary<int, byte> lastAppliedVisualMode = new Dictionary<int, byte>(1024); // 0=hidden, 1=dim, 2=bright
         private MaterialPropertyBlock dimBlock;
         private static readonly int BaseColorPropId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorPropId = Shader.PropertyToID("_Color");
@@ -431,21 +433,21 @@ namespace RTS.Core
                 if (states[i] == FogState.Visible) states[i] = FogState.Explored;
             }
 
-            // Stamp active vision circles from all friendly buildings
-            var buildings = FindObjectsByType<BuildingController>(FindObjectsSortMode.None);
-            for (int i = 0; i < buildings.Length; i++)
+            // Stamp active vision circles from all friendly buildings (via zero-alloc EntityRegistry)
+            var buildings = EntityRegistry.AllBuildings;
+            for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
-                if (b == null || !b.IsAlive || !b.BelongsTo(localPlayerId)) continue;
+                if (b == null || !b.enabled || !b.IsAlive || !b.BelongsTo(localPlayerId)) continue;
                 StampCircle(b.transform.position, GetBuildingVisionRange(b));
             }
 
-            // Stamp active vision circles from all friendly units
-            var units = FindObjectsByType<UnitController>(FindObjectsSortMode.None);
-            for (int i = 0; i < units.Length; i++)
+            // Stamp active vision circles from all friendly units (via zero-alloc EntityRegistry)
+            var units = EntityRegistry.AllUnits;
+            for (int i = 0; i < units.Count; i++)
             {
                 var u = units[i];
-                if (u == null || !u.IsAlive || !u.BelongsTo(localPlayerId)) continue;
+                if (u == null || !u.enabled || !u.IsAlive || !u.BelongsTo(localPlayerId)) continue;
                 StampCircle(u.transform.position, GetUnitVisionRange(u));
             }
         }
@@ -556,86 +558,91 @@ namespace RTS.Core
 
         private void ApplySceneObjectVisibility()
         {
-            // 1. Enemy Units: strictly visible ONLY when in active sight
-            var units = FindObjectsByType<UnitController>(FindObjectsSortMode.None);
-            for (int i = 0; i < units.Length; i++)
+            // 1. Enemy Units: strictly visible ONLY when in active sight (zero-alloc EntityRegistry)
+            var units = EntityRegistry.AllUnits;
+            for (int i = 0; i < units.Count; i++)
             {
                 var u = units[i];
                 if (u == null) continue;
                 if (u.BelongsTo(localPlayerId))
                 {
-                    SetRenderersVisible(u.gameObject, true, dim: false);
+                    ApplyVisualModeCached(u.gameObject, mode: 2);
                 }
                 else
                 {
                     bool vis = !fogEnabled || isRevealedAll || IsVisible(u.transform.position);
-                    SetRenderersVisible(u.gameObject, vis, dim: false);
+                    ApplyVisualModeCached(u.gameObject, vis ? (byte)2 : (byte)0);
                 }
             }
 
             // 2. Combat Test Dummies (enemy training targets): visible ONLY in active sight
-            var dummies = FindObjectsByType<CombatTestDummy>(FindObjectsSortMode.None);
-            for (int i = 0; i < dummies.Length; i++)
+            var dummies = EntityRegistry.AllTestDummies;
+            for (int i = 0; i < dummies.Count; i++)
             {
                 var d = dummies[i];
                 if (d == null) continue;
                 bool vis = !fogEnabled || isRevealedAll || IsVisible(d.transform.position);
-                SetRenderersVisible(d.gameObject, vis, dim: false);
+                ApplyVisualModeCached(d.gameObject, vis ? (byte)2 : (byte)0);
             }
 
             // 3. Enemy Buildings: hidden in Unexplored; dimmed memory in Explored (or hidden if strict toggle on)
-            var buildings = FindObjectsByType<BuildingController>(FindObjectsSortMode.None);
-            for (int i = 0; i < buildings.Length; i++)
+            var buildings = EntityRegistry.AllBuildings;
+            for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
                 if (b == null) continue;
-                if (b.BelongsTo(localPlayerId))
+                if (b.BelongsTo(localPlayerId) || !fogEnabled || isRevealedAll)
                 {
-                    SetRenderersVisible(b.gameObject, true, dim: false);
-                    continue;
-                }
-
-                if (!fogEnabled || isRevealedAll)
-                {
-                    SetRenderersVisible(b.gameObject, true, dim: false);
+                    ApplyVisualModeCached(b.gameObject, mode: 2);
                     continue;
                 }
 
                 FogState st = GetFogState(b.transform.position);
-                if (st == FogState.Visible)
-                    SetRenderersVisible(b.gameObject, true, dim: false);
-                else if (st == FogState.Explored && !hideEnemyBuildingsInExploredFog)
-                    SetRenderersVisible(b.gameObject, true, dim: true);
-                else
-                    SetRenderersVisible(b.gameObject, false, dim: false);
+                byte mode = st == FogState.Visible
+                    ? (byte)2
+                    : (st == FogState.Explored && !hideEnemyBuildingsInExploredFog ? (byte)1 : (byte)0);
+                ApplyVisualModeCached(b.gameObject, mode);
             }
 
             // 4. Resource Nodes (Trees, Iron/Gold Veins): hidden until discovered, dimmed in Explored fog
-            var nodes = FindObjectsByType<ResourceNode>(FindObjectsSortMode.None);
-            for (int i = 0; i < nodes.Length; i++)
+            //    Dirty-checked via lastAppliedVisualMode so unchanged trees cost O(1) dictionary lookup (zero Renderer calls!)
+            var nodes = EntityRegistry.AllResourceNodes;
+            for (int i = 0; i < nodes.Count; i++)
             {
                 var n = nodes[i];
                 if (n == null) continue;
 
+                byte mode;
                 if (!fogEnabled || isRevealedAll)
                 {
-                    SetRenderersVisible(n.gameObject, true, dim: false);
-                    continue;
+                    mode = 2;
+                }
+                else
+                {
+                    FogState st = GetFogState(n.transform.position);
+                    mode = st == FogState.Visible ? (byte)2 : (st == FogState.Explored ? (byte)1 : (byte)0);
                 }
 
-                FogState st = GetFogState(n.transform.position);
-                if (st == FogState.Visible)
-                    SetRenderersVisible(n.gameObject, true, dim: false);
-                else if (st == FogState.Explored)
-                    SetRenderersVisible(n.gameObject, true, dim: true);
-                else
-                    SetRenderersVisible(n.gameObject, false, dim: false);
+                ApplyVisualModeCached(n.gameObject, mode);
             }
         }
 
-        private void SetRenderersVisible(GameObject go, bool visible, bool dim)
+        /// <summary>mode: 0 = hidden, 1 = explored/dimmed, 2 = visible/full brightness.</summary>
+        private void ApplyVisualModeCached(GameObject go, byte mode)
         {
-            var renderers = go.GetComponentsInChildren<Renderer>(true);
+            int id = go.GetInstanceID();
+            if (lastAppliedVisualMode.TryGetValue(id, out byte prev) && prev == mode) return;
+            lastAppliedVisualMode[id] = mode;
+
+            if (!cachedRenderersById.TryGetValue(id, out Renderer[] renderers) || renderers == null)
+            {
+                renderers = go.GetComponentsInChildren<Renderer>(true);
+                cachedRenderersById[id] = renderers;
+            }
+
+            bool visible = mode != 0;
+            bool dim = mode == 1;
+
             for (int i = 0; i < renderers.Length; i++)
             {
                 var rend = renderers[i];
