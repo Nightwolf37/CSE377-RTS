@@ -122,6 +122,9 @@ secrets/
 *.pem
 *.key
 *.p12
+# Photon Fusion App ID (keep local, never commit)
+**/PhotonAppSettings.asset
+**/PhotonAppSettings.asset.meta
 
 # ==========================================
 # 3. Python Exclusions (MCP Server & Agent)

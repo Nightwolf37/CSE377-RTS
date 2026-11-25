@@ -35,6 +35,7 @@ namespace RTS.Combat
         private float flightDuration;
         private float elapsed;
         private bool launched;
+        private bool visualOnly;
 
         /// <summary>Launch this projectile from <paramref name="origin"/> toward <paramref name="target"/>.</summary>
         public void Launch(
@@ -46,7 +47,9 @@ namespace RTS.Combat
             float overrideArcHeight,
             float splash,
             float buildingMult,
-            UnitData sourceUnitData)
+            UnitData sourceUnitData,
+            bool isVisualOnly = false,
+            Vector3? explicitFallbackTargetPos = null)
         {
             attacker = sourceAttacker;
             attackerPlayerId = sourceAttacker != null ? sourceAttacker.OwnerPlayerId : -1;
@@ -55,12 +58,13 @@ namespace RTS.Combat
             splashRadius = Mathf.Max(0f, splash);
             buildingDamageMultiplier = Mathf.Max(0.1f, buildingMult);
             attackerUnitData = sourceUnitData;
+            visualOnly = isVisualOnly;
 
             if (overrideSpeed > 0f) speed = overrideSpeed;
             if (overrideArcHeight >= 0f) arcHeight = overrideArcHeight;
 
             startPos = origin;
-            targetPos = GetAimPoint(target, origin);
+            targetPos = target != null ? GetAimPoint(target, origin) : (explicitFallbackTargetPos ?? origin);
             transform.position = startPos;
 
             float dist = Vector3.Distance(startPos, targetPos);
@@ -110,6 +114,13 @@ namespace RTS.Combat
         private void OnImpact()
         {
             launched = false;
+
+            if (visualOnly)
+            {
+                if (splashRadius > 0.05f) SpawnImpactRing(targetPos, splashRadius);
+                Destroy(gameObject);
+                return;
+            }
 
             if (splashRadius > 0.05f)
             {

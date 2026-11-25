@@ -9,6 +9,7 @@ using RTS.Data;
 using RTS.Economy;
 using RTS.Entities;
 using RTS.Input;
+using RTS.Networking;
 using RTS.Pathfinding;
 using RTS.Units;
 
@@ -118,6 +119,60 @@ namespace RTS.DebugTools
         private readonly List<UnitController> formationOrderedUnits = new List<UnitController>();
         private readonly List<Vector3> formationPreviewSlots = new List<Vector3>();
 
+        private int LocalPlayerId => RtsNetworkContext.LocalPlayerId;
+
+        private void OnEnable()
+        {
+            RtsNetworkContext.OnLocalPlayerAssigned += HandleLocalPlayerAssigned;
+            NetworkMatchController.OnLocalCommandFeedback += HandleCommandFeedback;
+        }
+
+        private void OnDisable()
+        {
+            RtsNetworkContext.OnLocalPlayerAssigned -= HandleLocalPlayerAssigned;
+            NetworkMatchController.OnLocalCommandFeedback -= HandleCommandFeedback;
+        }
+
+        private void HandleLocalPlayerAssigned(int localPlayerId)
+        {
+            selectedMilitaryBuilding = null;
+            hideMatchEndOverlay = false;
+            RebindLocalPlayerReferences();
+        }
+
+        private void HandleCommandFeedback(string message)
+        {
+            if (!string.IsNullOrEmpty(message))
+            {
+                lastMessage = message;
+            }
+        }
+
+        private void RebindLocalPlayerReferences()
+        {
+            int localId = LocalPlayerId;
+            var resolvedEconomy = PlayerEconomy.GetForPlayer(localId);
+            if (resolvedEconomy != null)
+            {
+                economy = resolvedEconomy;
+                buildingPlacer?.SetLocalPlayer(localId, economy);
+            }
+
+            BuildingController foundFriendlyTc = null;
+            BuildingController foundEnemyTc = null;
+            var allBuildings = EntityRegistry.AllBuildings;
+            for (int i = 0; i < allBuildings.Count; i++)
+            {
+                var b = allBuildings[i];
+                if (b == null || !b.IsAlive || b.BuildingType != BuildingType.TownCenter) continue;
+                if (b.BelongsTo(localId)) foundFriendlyTc = b;
+                else if (b.IsEnemyOf(localId)) foundEnemyTc = b;
+            }
+
+            if (foundFriendlyTc != null) townCenter = foundFriendlyTc;
+            if (foundEnemyTc != null) enemyTownCenter = foundEnemyTc;
+        }
+
         private void Start()
         {
             if (unitSelection == null) unitSelection = FindFirstObjectByType<UnitSelection>();
@@ -143,6 +198,7 @@ namespace RTS.DebugTools
             BuildingQueueManager.GetOrCreate();
             PathfindingManager.GetOrCreate();
             MatchManager.GetOrCreate();
+            RtsNetworkSession.GetOrCreate();
 
             darkOverlayTexture = new Texture2D(1, 1);
             darkOverlayTexture.SetPixel(0, 0, new Color(0f, 0f, 0f, 0.62f));
@@ -227,6 +283,23 @@ namespace RTS.DebugTools
 
         private void Update()
         {
+            // Keep gameplay input & hotkeys locked until both players join and the map is ready
+            if (!RtsNetworkContext.IsGameplayControlEnabled)
+            {
+                if (buildingPlacer != null && buildingPlacer.IsPlacing) buildingPlacer.CancelPlacement();
+                CancelFormationDrag();
+                return;
+            }
+
+            // Dynamically bind economy & Town Centers once Fusion spawns them in multiplayer
+            if (RtsNetworkContext.IsMultiplayerActive &&
+                (economy == null || economy.OwnerPlayerId != LocalPlayerId ||
+                 townCenter == null || !townCenter.BelongsTo(LocalPlayerId) ||
+                 enemyTownCenter == null || !enemyTownCenter.IsEnemyOf(LocalPlayerId)))
+            {
+                RebindLocalPlayerReferences();
+            }
+
             var kb = Keyboard.current;
             var mouse = Mouse.current;
 
@@ -300,7 +373,7 @@ namespace RTS.DebugTools
         private void TrainWorker()
         {
             if (workerData == null || townCenter == null) return;
-            lastMessage = townCenter.TryQueueUnit(workerData, out string reason) ? "Worker queued" : "Train failed: " + reason;
+            RtsCommandRouter.RequestTrainUnit(LocalPlayerId, townCenter, workerData, out lastMessage);
         }
 
         private void StartBuildHouse()
@@ -351,7 +424,7 @@ namespace RTS.DebugTools
             if (!Physics.Raycast(mainCamera.ScreenPointToRay(screenPos), out RaycastHit hit, 500f)) return;
 
             var b = hit.collider.GetComponentInParent<BuildingController>();
-            if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(0) && IsMilitaryBuilding(b))
+            if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(LocalPlayerId) && IsMilitaryBuilding(b))
             {
                 selectedMilitaryBuilding = b;
                 lastMessage = $"Selected {b.BuildingData?.BuildingName ?? b.name}";
@@ -360,7 +433,8 @@ namespace RTS.DebugTools
 
         private BuildingController GetActiveMilitaryBuilding()
         {
-            if (selectedMilitaryBuilding != null && selectedMilitaryBuilding.IsAlive && selectedMilitaryBuilding.IsConstructed && selectedMilitaryBuilding.BelongsTo(0))
+            int localId = LocalPlayerId;
+            if (selectedMilitaryBuilding != null && selectedMilitaryBuilding.IsAlive && selectedMilitaryBuilding.IsConstructed && selectedMilitaryBuilding.BelongsTo(localId))
                 return selectedMilitaryBuilding;
 
             var allBuildings = EntityRegistry.AllBuildings;
@@ -368,7 +442,7 @@ namespace RTS.DebugTools
             {
                 var b = allBuildings[bi];
                 if (b == null) continue;
-                if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(0) && IsMilitaryBuilding(b))
+                if (b != null && b.IsAlive && b.IsConstructed && b.BelongsTo(localId) && IsMilitaryBuilding(b))
                 {
                     selectedMilitaryBuilding = b;
                     return b;
@@ -395,46 +469,42 @@ namespace RTS.DebugTools
         private void TrainMilitaryUnit(BuildingController building, UnitData unit)
         {
             if (building == null || unit == null) return;
-            int wCost = building.RequiresWorkerToTrain ? Mathf.Max(1, unit.WorkerCost) : 0;
-            string workerNote = wCost > 0 ? $" - {wCost} worker(s) conscripted" : "";
-            lastMessage = building.TryQueueUnit(unit, out string reason)
-                ? $"{unit.UnitName} queued ({building.ProductionQueueCount}/{building.MaxProductionQueue}){workerNote}"
-                : $"Train failed: {reason}";
+            RtsCommandRouter.RequestTrainUnit(LocalPlayerId, building, unit, out lastMessage);
         }
 
         private void UpgradeSelectedMilitary()
         {
             var building = GetActiveMilitaryBuilding();
             if (building == null) { lastMessage = "No constructed military building to upgrade"; return; }
-            lastMessage = building.TryStartUpgrade(out string reason)
-                ? $"{building.BuildingData?.BuildingName} upgrade started (workers dispatched)"
-                : "Upgrade failed: " + reason;
+            RtsCommandRouter.RequestUpgradeBuilding(LocalPlayerId, building, out lastMessage);
         }
 
         private void CancelLastMilitary()
         {
             var building = GetActiveMilitaryBuilding();
             if (building == null) { lastMessage = "No constructed military building"; return; }
-            var cancelled = building.CancelLastQueued();
-            lastMessage = cancelled != null
-                ? $"Cancelled {cancelled.UnitName} (refunded + worker(s) returned)"
-                : "Training queue is empty";
+            RtsCommandRouter.RequestCancelLastQueued(LocalPlayerId, building, out lastMessage);
         }
 
         private void Upgrade()
         {
             if (townCenter == null) return;
-            lastMessage = townCenter.TryStartUpgrade(out string reason) ? "Upgrade started" : "Upgrade failed: " + reason;
+            RtsCommandRouter.RequestUpgradeBuilding(LocalPlayerId, townCenter, out lastMessage);
         }
 
         private void CancelLast()
         {
             if (townCenter == null) return;
-            lastMessage = townCenter.CancelLastQueued() != null ? "Cancelled last queued unit (refunded)" : "Nothing queued";
+            RtsCommandRouter.RequestCancelLastQueued(LocalPlayerId, townCenter, out lastMessage);
         }
 
         private void AddResources()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+            {
+                lastMessage = "Cheat disabled on remote client (Host authoritative)";
+                return;
+            }
             if (economy == null) return;
             economy.AddResources(new ResourceCost(wood: 500, iron: 500, food: 500, gold: 500));
             lastMessage = "Added 500 of each resource";
@@ -450,6 +520,11 @@ namespace RTS.DebugTools
 
         private void ToggleSpeed()
         {
+            if (RtsNetworkContext.IsMultiplayerActive)
+            {
+                lastMessage = "Time scale locked to 1x in multiplayer";
+                return;
+            }
             Time.timeScale = Time.timeScale > 1f ? 1f : 5f;
             lastMessage = $"Time scale {Time.timeScale}x";
         }
@@ -475,20 +550,8 @@ namespace RTS.DebugTools
             var workers = GetSelectedWorkers(out string error);
             if (workers.Count == 0) { lastMessage = error; return; }
 
-            int assigned = 0;
-            for (int i = 0; i < workers.Count; i++)
-            {
-                var worker = workers[i];
-                ResourceNode bestNode = FindBestNodeNear(worker.transform.position, resourceType);
-                if (bestNode != null && worker.AssignToNode(bestNode))
-                {
-                    assigned++;
-                }
-            }
-
-            lastMessage = assigned > 0
-                ? $"Assigned {assigned} worker(s) to {resourceType}"
-                : $"No {resourceType} node with a free slot";
+            var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+            RtsCommandRouter.RequestAssignToNearestResource(LocalPlayerId, selected, resourceType, out lastMessage);
         }
 
         private static ResourceNode FindBestNodeNear(Vector3 anchorPos, ResourceType resourceType)
@@ -513,26 +576,8 @@ namespace RTS.DebugTools
             var workers = GetSelectedWorkers(out string error);
             if (workers.Count == 0) { lastMessage = error; return; }
 
-            int assigned = 0;
-            for (int i = 0; i < workers.Count; i++)
-            {
-                var worker = workers[i];
-                FarmController bestFarm = null;
-                float bestDist = float.MaxValue;
-
-                foreach (var farm in FindObjectsByType<FarmController>(FindObjectsSortMode.None))
-                {
-                    if (!farm.IsOperational || !farm.HasAvailableSlots) continue;
-                    float dist = (farm.transform.position - worker.transform.position).sqrMagnitude;
-                    if (dist < bestDist) { bestDist = dist; bestFarm = farm; }
-                }
-
-                if (bestFarm != null && worker.AssignToFarm(bestFarm)) assigned++;
-            }
-
-            lastMessage = assigned > 0
-                ? $"Assigned {assigned} worker(s) to farms"
-                : "No constructed farm with a free slot";
+            var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
+            RtsCommandRouter.RequestAssignToNearestFarm(LocalPlayerId, selected, out lastMessage);
         }
 
         private void Unassign()
@@ -540,17 +585,16 @@ namespace RTS.DebugTools
             var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
             if (selected == null || selected.Count == 0) return;
 
-            for (int i = 0; i < selected.Count; i++)
-            {
-                var u = selected[i];
-                if (u is WorkerController wc) wc.UnassignFromNode();
-                else { u.ClearCombatTarget(); u.StopMovement(); }
-            }
-            lastMessage = $"Stopped / unassigned {selected.Count} unit(s)";
+            RtsCommandRouter.RequestStopUnits(LocalPlayerId, selected, out lastMessage);
         }
 
         private void SpawnTestDummy(bool asCavalry)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+            {
+                lastMessage = "Test Dummy spawn is Host / Offline only";
+                return;
+            }
             Vector3 anchor = townCenter != null ? townCenter.transform.position : Vector3.zero;
             Vector3 desired = new Vector3(anchor.x + Random.Range(-6f, 6f), 1f, anchor.z + Random.Range(9f, 13f));
             Vector3 spawnPos = PathfindingManager.GetOrCreate().GetSafeSpawnPosition(desired, 0.6f);
@@ -582,6 +626,11 @@ namespace RTS.DebugTools
 
         private void SpawnEnemyRaiders(int count)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+            {
+                lastMessage = "Raider test spawn is Host / Offline only";
+                return;
+            }
             if (townCenter == null || !townCenter.IsAlive) { lastMessage = "No player Town Center to raid"; return; }
 
             var pf = PathfindingManager.GetOrCreate();
@@ -630,6 +679,11 @@ namespace RTS.DebugTools
 
         private void DamageTownCenterForTest(BuildingController targetTc, int amount, string label)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+            {
+                lastMessage = "Debug TC damage is Host / Offline only";
+                return;
+            }
             if (targetTc == null || !targetTc.IsAlive)
             {
                 lastMessage = $"{label} is already destroyed";
@@ -651,66 +705,30 @@ namespace RTS.DebugTools
 
             // 1. Right-click any visible enemy entity (or scouted enemy building): ALL selected units attack it!
             var enemyEntity = hit.collider.GetComponentInParent<RtsEntity>();
-            bool enemyTargetable = enemyEntity != null && enemyEntity.IsAlive && enemyEntity.IsEnemyOf(selected[0].OwnerPlayerId) &&
+            bool enemyTargetable = enemyEntity != null && enemyEntity.IsAlive && enemyEntity.IsEnemyOf(LocalPlayerId) &&
                                    (fog == null || !fog.IsEnabled ||
                                     fog.IsEntityVisibleToLocalPlayer(enemyEntity) ||
                                     (enemyEntity is BuildingController && fog.IsExplored(enemyEntity.transform.position)));
             if (enemyTargetable)
             {
-                for (int i = 0; i < selected.Count; i++)
-                {
-                    selected[i].AttackTarget(enemyEntity);
-                }
-                lastMessage = selected.Count == 1
-                    ? $"{selected[0].name} attacking {enemyEntity.name}"
-                    : $"{selected.Count} units attacking {enemyEntity.name}";
+                RtsCommandRouter.RequestAttackTarget(LocalPlayerId, selected, enemyEntity, out lastMessage);
                 return;
             }
 
             // 2. Right-click a friendly building: workers build/upgrade it, or farm it if it's a constructed Farm
             var site = hit.collider.GetComponentInParent<BuildingController>();
-            if (site != null && site.BelongsTo(selected[0].OwnerPlayerId))
+            if (site != null && site.BelongsTo(LocalPlayerId))
             {
-                if (site.NeedsBuilderWork)
+                if (site.NeedsBuilderWork && HasAnyWorker(selected))
                 {
-                    int sent = 0;
-                    for (int i = 0; i < selected.Count; i++)
-                    {
-                        if (selected[i] is WorkerController b && b.AssignToBuild(site)) sent++;
-                    }
-                    if (sent > 0)
-                    {
-                        lastMessage = site.IsUpgrading
-                            ? $"{sent} worker(s) sent to upgrade building"
-                            : $"{sent} worker(s) sent to build";
-                        return;
-                    }
-
-                    bool anyWorker = HasAnyWorker(selected);
-                    if (anyWorker)
-                    {
-                        var q = BuildingQueueManager.Instance;
-                        bool unreachable = q != null && q.IsBuildingUnreachable(site);
-                        lastMessage = unreachable
-                            ? "Cannot build: site is unreachable!"
-                            : "That building already has 4 workers (or is unreachable)";
-                        return;
-                    }
+                    RtsCommandRouter.RequestAssignToBuild(LocalPlayerId, selected, site, out lastMessage);
+                    return;
                 }
 
                 var farm = site.GetComponent<FarmController>();
                 if (farm != null && farm.IsOperational && HasAnyWorker(selected))
                 {
-                    int sent = 0;
-                    for (int i = 0; i < selected.Count; i++)
-                    {
-                        if (selected[i] is WorkerController f && f.AssignToFarm(farm)) sent++;
-                    }
-                    lastMessage = sent > 0
-                        ? $"{sent} worker(s) assigned to {farm.name} ({farm.AssignedCount}/{farm.MaxWorkers})"
-                        : (!farm.HasAvailableSlots
-                            ? $"{farm.name} already has {farm.MaxWorkers} workers"
-                            : $"Cannot farm: {farm.name} is unreachable!");
+                    RtsCommandRouter.RequestAssignToFarm(LocalPlayerId, selected, farm, out lastMessage);
                     return;
                 }
             }
@@ -720,31 +738,12 @@ namespace RTS.DebugTools
             if (node != null && HasAnyWorker(selected) &&
                 (fog == null || !fog.IsEnabled || fog.IsExplored(node.transform.position)))
             {
-                int sent = 0;
-                for (int i = 0; i < selected.Count; i++)
-                {
-                    if (selected[i] is not WorkerController w) continue;
-
-                    // Try clicked node first; for extra workers on 1-slot trees, spread to nearest free trees around it!
-                    if (w.AssignToNode(node))
-                    {
-                        sent++;
-                    }
-                    else if (node.ResourceType == ResourceType.Wood)
-                    {
-                        var nearbyTree = FindBestNodeNear(node.transform.position, ResourceType.Wood);
-                        if (nearbyTree != null && w.AssignToNode(nearbyTree)) sent++;
-                    }
-                }
-                lastMessage = sent > 0
-                    ? $"{sent} worker(s) gathering {node.ResourceType}"
-                    : $"{node.name} has no free slot (or is depleted)";
+                RtsCommandRouter.RequestGatherResource(LocalPlayerId, selected, node, out lastMessage);
                 return;
             }
 
             // 4. Right-click ground: move single unit directly, or arrange group in a neat formation!
-            MoveUnitsInFormation(selected, hit.point);
-            lastMessage = selected.Count == 1 ? "Moving" : $"Moving {selected.Count} units";
+            RtsCommandRouter.RequestMoveUnits(LocalPlayerId, selected, hit.point, Vector3.zero, formationLineWidth, useExplicitFacing: false, out lastMessage);
         }
 
         private static bool HasAnyWorker(IReadOnlyList<UnitController> units)
@@ -823,20 +822,19 @@ namespace RTS.DebugTools
             {
                 if (isRmbDraggingFormation)
                 {
-                    // Commit the exact previewed per-type formation & facing direction (uses shared Flow Field for >= 6 units!)
+                    // Commit the exact previewed per-type formation & facing direction via authoritative Command Router
                     var selected = unitSelection != null ? unitSelection.SelectedUnits : null;
                     if (selected != null && selected.Count > 0)
                     {
                         int effectiveWidth = Mathf.Clamp(formationLineWidth, 1, GetMaxUnitTypeGroupSize(selected));
-                        ComputeFormationSlots(selected, rmbAnchorWorld, rmbFacingDir, effectiveWidth, formationOrderedUnits, formationPreviewSlots);
-                        PathfindingManager.GetOrCreate().IssueGroupFormationMove(
-                            formationOrderedUnits,
-                            formationPreviewSlots,
+                        RtsCommandRouter.RequestMoveUnits(
+                            LocalPlayerId,
+                            selected,
                             rmbAnchorWorld,
-                            rmbFacingDir);
-                        lastMessage = formationOrderedUnits.Count == 1
-                            ? "Moving & facing direction"
-                            : $"Moving {formationOrderedUnits.Count} units in formation (line width {effectiveWidth})";
+                            rmbFacingDir,
+                            effectiveWidth,
+                            useExplicitFacing: true,
+                            out lastMessage);
                     }
                     CancelFormationDrag();
                 }
@@ -1025,6 +1023,8 @@ namespace RTS.DebugTools
 
         private void OnGUI()
         {
+            if (!RtsNetworkContext.IsGameplayControlEnabled) return;
+
             if (economy == null)
             {
                 DrawMatchEndOverlay();
@@ -1279,7 +1279,15 @@ namespace RTS.DebugTools
             GUILayout.Space(16);
             GUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Restart Match", GUILayout.Width(150f), GUILayout.Height(34f)))
+            if (RtsNetworkContext.IsMultiplayerActive)
+            {
+                if (GUILayout.Button("Return to Main Menu", GUILayout.Width(170f), GUILayout.Height(34f)))
+                {
+                    hideMatchEndOverlay = false;
+                    RtsNetworkSession.Instance?.Disconnect();
+                }
+            }
+            else if (GUILayout.Button("Restart Match", GUILayout.Width(150f), GUILayout.Height(34f)))
             {
                 mgr.RestartMatch();
             }
@@ -1354,7 +1362,7 @@ namespace RTS.DebugTools
                             $"Farm  workers {farm.WorkingCount}/{farm.MaxWorkers}\n{farmStatus}");
                     }
                 }
-                else if (b.BuildingType == BuildingType.TownCenter && b.IsEnemyOf(0))
+                else if (b.BuildingType == BuildingType.TownCenter && b.IsEnemyOf(LocalPlayerId))
                 {
                     var fog = FogOfWarManager.Instance;
                     if (fog == null || !fog.IsEnabled || fog.IsEntityVisibleToLocalPlayer(b))
@@ -1450,9 +1458,12 @@ namespace RTS.DebugTools
 
         private bool IsPointerOverUI(Vector2 screenPos)
         {
-            // Check if mouse is over the GUI panel area (inverted Y for screen coords)
+            // Check if mouse is over the GUI panel area or multiplayer lobby overlay (inverted Y for screen coords)
             Vector2 inverted = new Vector2(screenPos.x, Screen.height - screenPos.y);
-            return PanelRect.Contains(inverted);
+            if (PanelRect.Contains(inverted)) return true;
+            var netSession = RtsNetworkSession.Instance;
+            if (netSession != null && netSession.GetOverlayRect().Contains(inverted)) return true;
+            return false;
         }
     }
 }

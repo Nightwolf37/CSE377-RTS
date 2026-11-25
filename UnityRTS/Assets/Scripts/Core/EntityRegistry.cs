@@ -21,6 +21,7 @@ namespace RTS.Core
         public static readonly List<ResourceNode> AllResourceNodes = new List<ResourceNode>(1024);
         public static readonly List<ResourceNode> AllMineralVeins = new List<ResourceNode>(64);
         public static readonly List<CombatTestDummy> AllTestDummies = new List<CombatTestDummy>(16);
+        private static readonly Dictionary<int, ResourceNode> ResourceNodesByNetworkId = new Dictionary<int, ResourceNode>(1024);
 
         // 2D spatial hash for fast O(1) nearby-entity queries (rebuilt at most once per frame when queried)
         private const float SpatialCellSize = 10f;
@@ -40,6 +41,7 @@ namespace RTS.Core
             AllResourceNodes.Clear();
             AllMineralVeins.Clear();
             AllTestDummies.Clear();
+            ResourceNodesByNetworkId.Clear();
             EntitySpatialBuckets.Clear();
             BucketPool.Clear();
             ActiveBucketKeys.Clear();
@@ -99,6 +101,22 @@ namespace RTS.Core
             {
                 AllMineralVeins.Add(node);
             }
+            if (node.NetworkNodeId >= 0)
+            {
+                ResourceNodesByNetworkId[node.NetworkNodeId] = node;
+            }
+        }
+
+        public static void RegisterResourceNodeNetworkId(ResourceNode node, int networkNodeId)
+        {
+            if (node == null || networkNodeId < 0) return;
+            ResourceNodesByNetworkId[networkNodeId] = node;
+        }
+
+        public static ResourceNode GetResourceNodeByNetworkId(int networkNodeId)
+        {
+            if (networkNodeId < 0) return null;
+            return ResourceNodesByNetworkId.TryGetValue(networkNodeId, out var node) ? node : null;
         }
 
         public static void UnregisterResourceNode(ResourceNode node)
@@ -106,6 +124,12 @@ namespace RTS.Core
             if (node == null) return;
             SwapRemove(AllResourceNodes, node);
             SwapRemove(AllMineralVeins, node);
+            if (node.NetworkNodeId >= 0 &&
+                ResourceNodesByNetworkId.TryGetValue(node.NetworkNodeId, out var existing) &&
+                existing == node)
+            {
+                ResourceNodesByNetworkId.Remove(node.NetworkNodeId);
+            }
         }
 
         /// <summary>

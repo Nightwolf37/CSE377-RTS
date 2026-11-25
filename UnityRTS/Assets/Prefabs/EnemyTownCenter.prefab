@@ -44,6 +44,8 @@ GameObject:
   - component: {fileID: 5981722952902824443}
   - component: {fileID: 7864171211627334547}
   - component: {fileID: 5217054080708751093}
+  - component: {fileID: 6767511274618518163}
+  - component: {fileID: 2188268564613113643}
   m_Layer: 0
   m_Name: EnemyTownCenter
   m_TagString: Untagged
@@ -167,3 +169,54 @@ MonoBehaviour:
   workerRefundData: {fileID: 0}
   isConstructed: 1
   constructionProgress: 1
+--- !u!114 &6767511274618518163
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8232903785580075575}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: -1552182283, guid: e725a070cec140c4caffb81624c8c787, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Fusion.Runtime.dll::Fusion.NetworkObject
+  SortKey: 2182473203
+  SendPriority: 1
+  EnableInterpolation: 1
+  Flags: 262146
+  NestedObjects: []
+  NetworkedBehaviours:
+  - {fileID: 2188268564613113643}
+  ForceRemoteRenderTimeframe: 0
+--- !u!114 &2188268564613113643
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8232903785580075575}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 046503227ff9dc84eacacff6d4fa3db2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Networking.NetworkBuildingSync
+  _OwnerPlayerId: 0
+  _BuildingTypeByte: 0
+  _Tier: 0
+  _Health: 0
+  _MaxHealth: 0
+  _IsConstructed:
+    RawValue: 0
+  _ConstructionProgress: 0
+  _IsUpgrading:
+    RawValue: 0
+  _UpgradeProgress: 0
+  _ProductionQueueCount: 0
+  _ProductionProgress: 0
+  _TrainingUnitTypeByte: 0
+  _WorkingBuilders: 0
+  _AssignedBuilders: 0
+  _IsUnreachable:
+    RawValue: 0
+  _FarmWorkingCount: 0

@@ -2,6 +2,7 @@ using UnityEngine;
 using System.Collections.Generic;
 using System.Linq;
 using RTS.Core;
+using RTS.Networking;
 using RTS.Pathfinding;
 
 namespace RTS.Economy
@@ -29,15 +30,39 @@ namespace RTS.Economy
         private List<int> assignedWorkerIds = new List<int>();
         private Dictionary<int, float> workerGatherTimers = new Dictionary<int, float>();
         private bool isDespawning = false;
+        private int networkNodeId = -1;
+        private int networkedWorkerCount = 0;
 
         // Properties
         public ResourceType ResourceType => resourceType;
         public int MaxWorkerSlots => maxWorkerSlots;
-        public int CurrentWorkerCount => assignedWorkerIds.Count;
-        public bool HasAvailableSlots => assignedWorkerIds.Count < maxWorkerSlots;
+        public int CurrentWorkerCount => (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+            ? networkedWorkerCount
+            : assignedWorkerIds.Count;
+        public bool HasAvailableSlots => CurrentWorkerCount < maxWorkerSlots;
         public bool IsInfinite => totalResources == -1;
         public bool IsDepleted => !IsInfinite && currentResources <= 0;
         public int CurrentResources => currentResources;
+        public int NetworkNodeId => networkNodeId;
+
+        public void SetNetworkNodeId(int id)
+        {
+            networkNodeId = id;
+            EntityRegistry.RegisterResourceNodeNetworkId(this, id);
+        }
+
+        /// <summary>Applies authoritative resource delta synced from the Host on remote Clients.</summary>
+        public void ApplyNetworkState(int remainingResources, int workerCount, bool depleted)
+        {
+            currentResources = Mathf.Max(0, remainingResources);
+            networkedWorkerCount = Mathf.Max(0, workerCount);
+            if (depleted)
+            {
+                currentResources = 0;
+                OnDepleted?.Invoke(this);
+                Despawn();
+            }
+        }
 
         // Events
         public System.Action<ResourceNode> OnDepleted;
@@ -137,6 +162,7 @@ namespace RTS.Economy
             workerGatherTimers[workerId] = 0f;
 
             OnWorkerSlotChanged?.Invoke(workerId, true);
+            RtsNetworkContext.NotifyResourceNodeChanged(networkNodeId, currentResources, assignedWorkerIds.Count, IsDepleted);
             return true;
         }
 
@@ -151,6 +177,7 @@ namespace RTS.Economy
             workerGatherTimers.Remove(workerId);
 
             OnWorkerSlotChanged?.Invoke(workerId, false);
+            RtsNetworkContext.NotifyResourceNodeChanged(networkNodeId, currentResources, assignedWorkerIds.Count, IsDepleted);
             return true;
         }
 
@@ -220,6 +247,7 @@ namespace RTS.Economy
         /// </summary>
         public int TickWorker(int workerId, float deltaTime, int maxAmount = int.MaxValue)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return 0;
             if (IsDepleted || maxAmount <= 0 || !workerGatherTimers.TryGetValue(workerId, out float timer)) return 0;
 
             float interval = 1f / gatherRatePerWorker;
@@ -236,6 +264,10 @@ namespace RTS.Economy
             if (gathered >= maxAmount) timer = Mathf.Min(timer, interval);
 
             workerGatherTimers[workerId] = timer;
+            if (gathered > 0 || IsDepleted)
+            {
+                RtsNetworkContext.NotifyResourceNodeChanged(networkNodeId, currentResources, assignedWorkerIds.Count, IsDepleted);
+            }
             if (IsDepleted)
             {
                 OnDepleted?.Invoke(this);

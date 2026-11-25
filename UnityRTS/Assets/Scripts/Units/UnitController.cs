@@ -6,6 +6,7 @@ using RTS.Core;
 using RTS.Entities;
 using RTS.Data;
 using RTS.Economy;
+using RTS.Networking;
 using RTS.Pathfinding;
 
 namespace RTS.Units
@@ -240,6 +241,50 @@ namespace RTS.Units
             projectileArcHeight = data.ProjectileArcHeight;
 
             base.Initialize(maxHealth, playerId);
+
+            if (RtsNetworkContext.IsMultiplayerActive)
+            {
+                ApplyTeamTint(playerId);
+            }
+        }
+
+        /// <summary>
+        /// Initializes this unit on a remote Client as a visual/selection proxy driven by Photon Fusion.
+        /// Disables local Rigidbody physics forces so NetworkTransform interpolates cleanly.
+        /// </summary>
+        public virtual void ConfigureAsNetworkProxy(UnitData data, int playerId)
+        {
+            if (data != null)
+            {
+                Initialize(data, playerId);
+            }
+            else
+            {
+                base.Initialize(maxHealth, playerId);
+                ApplyTeamTint(playerId);
+            }
+
+            if (rb != null)
+            {
+                rb.isKinematic = true;
+                rb.useGravity = false;
+            }
+        }
+
+        private bool teamTintApplied = false;
+
+        public void ApplyTeamTint(int playerId)
+        {
+            if (teamTintApplied || playerId < 0) return;
+            teamTintApplied = true;
+
+            Color accent = RtsNetworkContext.GetTeamAccentColor(playerId);
+            var renderers = GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] == null || renderers[i].material == null) continue;
+                renderers[i].material.color = Color.Lerp(renderers[i].material.color, accent, 0.45f);
+            }
         }
 
         #endregion
@@ -824,6 +869,15 @@ namespace RTS.Units
                 splashRadius,
                 buildingDamageMultiplier,
                 unitData);
+
+            RtsNetworkContext.NotifyProjectileFired(
+                UnitType,
+                spawnPos,
+                target,
+                target.transform.position,
+                projectileSpeed,
+                projectileArcHeight,
+                splashRadius);
         }
 
         private void ApplyInstantSplashDamage(RtsEntity primaryTarget)
@@ -948,6 +1002,7 @@ namespace RTS.Units
 
         protected virtual void Update()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             if (!IsAlive) return;
 
             UpdateCombat();
@@ -967,6 +1022,7 @@ namespace RTS.Units
 
         private void FixedUpdate()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             if (!IsAlive) return;
 
             UpdateMovement();
@@ -984,7 +1040,7 @@ namespace RTS.Units
             StopMovement();
             StopGathering();
 
-            Destroy(gameObject, 0.5f);
+            RtsNetworkContext.DespawnObject(gameObject, 0.5f);
         }
 
         #endregion

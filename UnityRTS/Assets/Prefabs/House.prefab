@@ -13,6 +13,8 @@ GameObject:
   - component: {fileID: 30490793691393186}
   - component: {fileID: 4117275182674052801}
   - component: {fileID: 272050131420920001}
+  - component: {fileID: 211217491752972071}
+  - component: {fileID: 6788491510330717523}
   m_Layer: 0
   m_Name: House
   m_TagString: Untagged
@@ -135,3 +137,54 @@ MonoBehaviour:
   workerRefundData: {fileID: 0}
   isConstructed: 0
   constructionProgress: 0
+--- !u!114 &211217491752972071
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 981366769959423581}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: -1552182283, guid: e725a070cec140c4caffb81624c8c787, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Fusion.Runtime.dll::Fusion.NetworkObject
+  SortKey: 3227742920
+  SendPriority: 1
+  EnableInterpolation: 1
+  Flags: 262146
+  NestedObjects: []
+  NetworkedBehaviours:
+  - {fileID: 6788491510330717523}
+  ForceRemoteRenderTimeframe: 0
+--- !u!114 &6788491510330717523
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 981366769959423581}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 046503227ff9dc84eacacff6d4fa3db2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Networking.NetworkBuildingSync
+  _OwnerPlayerId: 0
+  _BuildingTypeByte: 0
+  _Tier: 0
+  _Health: 0
+  _MaxHealth: 0
+  _IsConstructed:
+    RawValue: 0
+  _ConstructionProgress: 0
+  _IsUpgrading:
+    RawValue: 0
+  _UpgradeProgress: 0
+  _ProductionQueueCount: 0
+  _ProductionProgress: 0
+  _TrainingUnitTypeByte: 0
+  _WorkingBuilders: 0
+  _AssignedBuilders: 0
+  _IsUnreachable:
+    RawValue: 0
+  _FarmWorkingCount: 0

@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ab889f0a5f26b614494ceb55f7904bc6, type: 3}
+  m_Name: RtsNetworkCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Networking.RtsNetworkCatalog
+  MatchControllerPrefab: {fileID: 7213395232234061955, guid: 5c59c3ed67497124bbe12169ac2737fe, type: 3}
+  PlayerStatePrefab: {fileID: 3472388885621055624, guid: 402aecfb85d0b0f4bb2dcd96321ac937, type: 3}
+  TownCenterP0Prefab: {fileID: 9095310120022673628, guid: e21651140acbd7d4fa928a15c5bd54e5, type: 3}
+  TownCenterP1Prefab: {fileID: 8232903785580075575, guid: 120c07d30733f4343bce8ffe616f936d, type: 3}
+  Units:
+  - {fileID: 11400000, guid: a0d0d6c8ed6a7ed429c42080dc1e0c17, type: 2}
+  - {fileID: 11400000, guid: 00341d27abefb2f41ad0d12c880c1814, type: 2}
+  - {fileID: 11400000, guid: 9bad9fd85a79fc448b3569cf8d9ada0f, type: 2}
+  - {fileID: 11400000, guid: 78f95e6d9af019f49903ab3e7e1bc1c7, type: 2}
+  - {fileID: 11400000, guid: bcd961d603a675d4c856e1c0e5c3cdf6, type: 2}
+  - {fileID: 11400000, guid: 37d5d9b10e12a504591bdc011c568fa1, type: 2}
+  - {fileID: 11400000, guid: 851dc742bea039b4fbc43a7ca5a2959f, type: 2}
+  Buildings:
+  - {fileID: 11400000, guid: d5fb52eb0fc940148a2e1c7196369944, type: 2}
+  - {fileID: 11400000, guid: 06393bc4c83895944b307dbaa27efa89, type: 2}
+  - {fileID: 11400000, guid: b54c708e5089dc142ab1351835659bf5, type: 2}
+  - {fileID: 11400000, guid: efe55173d6788444b9f5f33ae460cb5b, type: 2}
+  - {fileID: 11400000, guid: 6411f4e9955a55b4f92b3a448fe4ecc5, type: 2}
+  - {fileID: 11400000, guid: 499ccabe60bdb8d4bb076af74c00f4b9, type: 2}
+  - {fileID: 11400000, guid: a3fb9df944261a245afeaf23614410d1, type: 2}
+  - {fileID: 11400000, guid: 7ac9dd4280093524693b1097718fae8f, type: 2}

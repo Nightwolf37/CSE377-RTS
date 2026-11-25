@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using RTS.Buildings;
 using RTS.Core;
+using RTS.Networking;
 using RTS.Pathfinding;
 using RTS.Units;
 
@@ -117,12 +118,30 @@ namespace RTS.Construction
             job.Working.Remove(worker);
         }
 
-        public int GetAssignedCount(BuildingController b) => FindJob(b)?.AssignedCount ?? 0;
-        public int GetWorkingCount(BuildingController b) => FindJob(b)?.WorkingCount ?? 0;
-        public bool IsBuildingUnreachable(BuildingController b) => FindJob(b)?.IsUnreachable ?? false;
+        public int GetAssignedCount(BuildingController b)
+        {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative && b != null)
+                return b.NetworkAssignedBuilders;
+            return FindJob(b)?.AssignedCount ?? 0;
+        }
+
+        public int GetWorkingCount(BuildingController b)
+        {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative && b != null)
+                return b.NetworkWorkingBuilders;
+            return FindJob(b)?.WorkingCount ?? 0;
+        }
+
+        public bool IsBuildingUnreachable(BuildingController b)
+        {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative && b != null)
+                return b.NetworkIsUnreachable;
+            return FindJob(b)?.IsUnreachable ?? false;
+        }
 
         private void Update()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             for (int i = jobs.Count - 1; i >= 0; i--)
             {
                 var job = jobs[i];

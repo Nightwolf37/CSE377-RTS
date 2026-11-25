@@ -72,6 +72,17 @@ namespace RTS.Input
             ApplyTransform();
         }
 
+        /// <summary>Immediately focuses the camera on a ground world position (e.g. local player's Town Center).</summary>
+        public void FocusOnWorldPosition(Vector3 worldPos)
+        {
+            targetFocus = new Vector3(
+                Mathf.Clamp(worldPos.x, mapBoundsMin.x, mapBoundsMax.x),
+                0f,
+                Mathf.Clamp(worldPos.z, mapBoundsMin.y, mapBoundsMax.y));
+            currentFocus = targetFocus;
+            ApplyTransform();
+        }
+
         /// <summary>Derives focus point, yaw, pitch, and zoom distance from the camera's starting transform.</summary>
         public void SyncFromCurrentTransform()
         {
@@ -101,9 +112,16 @@ namespace RTS.Input
             float dt = Time.unscaledDeltaTime;
             if (dt <= 0f) return;
 
-            HandleKeyboardMovement(dt);
-            HandleRotation(dt);
-            HandleZoom();
+            if (RTS.Networking.RtsNetworkContext.IsGameplayControlEnabled)
+            {
+                HandleKeyboardMovement(dt);
+                HandleRotation(dt);
+                HandleZoom();
+            }
+            else
+            {
+                isMiddleDragging = false;
+            }
 
             // Exponential damping for frame-rate independent smooth motion
             float t = 1f - Mathf.Exp(-smoothing * dt);

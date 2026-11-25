@@ -97,6 +97,7 @@ namespace RTS.Core
         private int spawnedIronCount;
         private int spawnedGoldCount;
         private int spawnedTreeCount;
+        private int nextNetworkNodeId;
 
         private void Start()
         {
@@ -117,7 +118,7 @@ namespace RTS.Core
         /// procedurally generates starter trees, Iron veins, contested Gold veins, forests, and scattered trees.
         /// Works both in Edit Mode (instantiating prefab instances) and Play Mode.
         /// </summary>
-        public void GenerateMap(int? overrideSeed = null)
+        public void GenerateMap(int? overrideSeed = null, Vector2? explicitTc0 = null, Vector2? explicitTc1 = null)
         {
             int chosenSeed = overrideSeed ?? seed;
             if (chosenSeed == 0)
@@ -138,8 +139,21 @@ namespace RTS.Core
             spawnedIronCount = 0;
             spawnedGoldCount = 0;
             spawnedTreeCount = 0;
+            nextNetworkNodeId = 0;
 
-            CollectExistingBuildings();
+            if (explicitTc0.HasValue && explicitTc1.HasValue)
+            {
+                // Deterministic multiplayer path: ignore any scene/runtime buildings so Host & Client
+                // produce 100% identical resource positions and NetworkNodeIds regardless of join order.
+                townCenters.Add(explicitTc0.Value);
+                townCenters.Add(explicitTc1.Value);
+                majorNodes.Add(explicitTc0.Value);
+                majorNodes.Add(explicitTc1.Value);
+            }
+            else
+            {
+                CollectExistingBuildings();
+            }
 
             // Determine TC pair for symmetric / contested calculations
             Vector2 tc0 = townCenters.Count > 0 ? townCenters[0] : new Vector2(-84f, -84f);
@@ -175,8 +189,16 @@ namespace RTS.Core
             for (int i = resourceParent.childCount - 1; i >= 0; i--)
             {
                 var child = resourceParent.GetChild(i).gameObject;
-                if (Application.isPlaying) Destroy(child);
-                else DestroyImmediate(child);
+                if (Application.isPlaying)
+                {
+                    // Deactivate immediately so old nodes unregister from EntityRegistry before new ones spawn
+                    child.SetActive(false);
+                    Destroy(child);
+                }
+                else
+                {
+                    DestroyImmediate(child);
+                }
             }
         }
 
@@ -678,6 +700,8 @@ namespace RTS.Core
             }
 
             go.name = veinName;
+            var veinNode = go.GetComponent<ResourceNode>();
+            if (veinNode != null) veinNode.SetNetworkNodeId(nextNetworkNodeId++);
             if (type == ResourceType.Gold) spawnedGoldCount++;
             else if (type == ResourceType.Iron) spawnedIronCount++;
         }
@@ -698,6 +722,8 @@ namespace RTS.Core
             }
 
             go.name = treeName;
+            var treeNode = go.GetComponent<ResourceNode>();
+            if (treeNode != null) treeNode.SetNetworkNodeId(nextNetworkNodeId++);
             spawnedTreeCount++;
         }
 

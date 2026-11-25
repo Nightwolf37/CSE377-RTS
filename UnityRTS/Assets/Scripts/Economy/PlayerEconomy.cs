@@ -1,14 +1,51 @@
 using UnityEngine;
 using System;
+using System.Collections.Generic;
 
 namespace RTS.Economy
 {
     /// <summary>
-    /// Manages a player's economy: resources, population, and related operations.
-    /// All state changes must be synchronized via Photon in multiplayer (not implemented here).
+    /// Manages a player's economy: resources, population, and tech tier.
+    /// Supports one authoritative PlayerEconomy per player slot (Player 0 = Host, Player 1 = Client),
+    /// synchronized via Photon Fusion NetworkPlayerState.
     /// </summary>
     public class PlayerEconomy : MonoBehaviour
     {
+        private static readonly Dictionary<int, PlayerEconomy> EconomiesByPlayer = new Dictionary<int, PlayerEconomy>();
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticRegistry()
+        {
+            EconomiesByPlayer.Clear();
+        }
+
+        public static PlayerEconomy GetForPlayer(int playerId)
+        {
+            if (EconomiesByPlayer.TryGetValue(playerId, out var econ) && econ != null)
+                return econ;
+
+            // Fallback scan in case a scene-placed PlayerEconomy hasn't registered yet
+            var all = FindObjectsByType<PlayerEconomy>(FindObjectsSortMode.None);
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] != null && all[i].ownerPlayerId == playerId)
+                {
+                    EconomiesByPlayer[playerId] = all[i];
+                    return all[i];
+                }
+            }
+
+            if (playerId == 0 && all.Length > 0)
+            {
+                return all[0];
+            }
+
+            return null;
+        }
+
+        [Header("Ownership")]
+        [SerializeField] private int ownerPlayerId = 0;
+
         [Header("Resources")]
         [SerializeField] private int wood = 200;
         [SerializeField] private int iron = 100;
@@ -22,9 +59,88 @@ namespace RTS.Economy
         [Header("Tech")]
         [SerializeField] private int techTier = 1;
 
+        public int OwnerPlayerId => ownerPlayerId;
+
         /// <summary>Highest Town Center tier this player has reached.</summary>
         public int TechTier => techTier;
         public void SetTechTier(int tier) { techTier = Mathf.Max(techTier, tier); }
+
+        public void SetOwnerPlayerId(int playerId)
+        {
+            if (EconomiesByPlayer.TryGetValue(ownerPlayerId, out var existing) && existing == this)
+            {
+                EconomiesByPlayer.Remove(ownerPlayerId);
+            }
+            ownerPlayerId = playerId;
+            EconomiesByPlayer[ownerPlayerId] = this;
+        }
+
+        private void OnEnable()
+        {
+            EconomiesByPlayer[ownerPlayerId] = this;
+        }
+
+        private void OnDisable()
+        {
+            if (EconomiesByPlayer.TryGetValue(ownerPlayerId, out var existing) && existing == this)
+            {
+                EconomiesByPlayer.Remove(ownerPlayerId);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (EconomiesByPlayer.TryGetValue(ownerPlayerId, out var existing) && existing == this)
+            {
+                EconomiesByPlayer.Remove(ownerPlayerId);
+            }
+        }
+
+        /// <summary>
+        /// Resets economy to clean match-start defaults (used when Host starts a multiplayer match).
+        /// </summary>
+        public void ResetToMatchDefaults(int startWood = 200, int startIron = 100, int startFood = 150, int startGold = 0, int startMaxPop = 5)
+        {
+            wood = startWood;
+            iron = startIron;
+            food = startFood;
+            gold = startGold;
+            currentPopulation = 0;
+            maxPopulation = startMaxPop;
+            techTier = 1;
+
+            OnResourceChanged?.Invoke(ResourceType.Wood, wood);
+            OnResourceChanged?.Invoke(ResourceType.Iron, iron);
+            OnResourceChanged?.Invoke(ResourceType.Food, food);
+            OnResourceChanged?.Invoke(ResourceType.Gold, gold);
+            OnPopulationChanged?.Invoke(currentPopulation, maxPopulation);
+        }
+
+        /// <summary>
+        /// Applies an authoritative snapshot received over Photon Fusion (client-side mirror only).
+        /// </summary>
+        public void ApplyNetworkSnapshot(int netWood, int netIron, int netFood, int netGold, int netCurPop, int netMaxPop, int netTechTier)
+        {
+            bool woodChanged = wood != netWood;
+            bool ironChanged = iron != netIron;
+            bool foodChanged = food != netFood;
+            bool goldChanged = gold != netGold;
+            bool popChanged = currentPopulation != netCurPop || maxPopulation != netMaxPop;
+
+            wood = netWood;
+            iron = netIron;
+            food = netFood;
+            gold = netGold;
+            currentPopulation = netCurPop;
+            maxPopulation = netMaxPop;
+            techTier = netTechTier;
+
+            if (woodChanged) OnResourceChanged?.Invoke(ResourceType.Wood, wood);
+            if (ironChanged) OnResourceChanged?.Invoke(ResourceType.Iron, iron);
+            if (foodChanged) OnResourceChanged?.Invoke(ResourceType.Food, food);
+            if (goldChanged) OnResourceChanged?.Invoke(ResourceType.Gold, gold);
+            if (popChanged) OnPopulationChanged?.Invoke(currentPopulation, maxPopulation);
+        }
 
         // Events for UI updates
         public event Action<ResourceType, int> OnResourceChanged;

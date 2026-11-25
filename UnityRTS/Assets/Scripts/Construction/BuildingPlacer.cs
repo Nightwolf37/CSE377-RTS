@@ -4,6 +4,7 @@ using RTS.Buildings;
 using RTS.Core;
 using RTS.Data;
 using RTS.Economy;
+using RTS.Networking;
 
 namespace RTS.Construction
 {
@@ -32,15 +33,24 @@ namespace RTS.Construction
         private bool isPlacing;
         private bool isValidPlacement;
         private bool blockedByFogOfWar;
+        private int localPlayerId = 0;
 
         public bool IsPlacing => isPlacing;
         public BuildingData CurrentBuildingData => currentBuildingData;
 
         /// <summary>Wire references from code (the placer is created at runtime).</summary>
-        public void Configure(PlayerEconomy playerEconomy, Camera cam)
+        public void Configure(PlayerEconomy playerEconomy, Camera cam, int playerId = 0)
         {
             economy = playerEconomy;
             mainCamera = cam;
+            localPlayerId = playerId;
+        }
+
+        public void SetLocalPlayer(int playerId, PlayerEconomy playerEconomy)
+        {
+            localPlayerId = playerId;
+            if (playerEconomy != null) economy = playerEconomy;
+            CancelPlacement();
         }
 
         private void Awake()
@@ -71,10 +81,17 @@ namespace RTS.Construction
 
             // The ghost must be completely inert: no logic (never registers as a building or reveals Fog of War),
             // and NO colliders (otherwise it blocks its own overlap check and its own mouse raycast).
-            foreach (var mb in ghost.GetComponentsInChildren<MonoBehaviour>(true))
+            // Destroy dependent behaviours before NetworkObject to avoid RequireComponent warnings.
+            var behaviours = ghost.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = behaviours.Length - 1; i >= 0; i--)
             {
-                mb.enabled = false;
-                Destroy(mb);
+                if (behaviours[i] == null) continue;
+                behaviours[i].enabled = false;
+                if (behaviours[i] is not Fusion.NetworkObject) Destroy(behaviours[i]);
+            }
+            for (int i = behaviours.Length - 1; i >= 0; i--)
+            {
+                if (behaviours[i] is Fusion.NetworkObject) Destroy(behaviours[i]);
             }
             foreach (var col in ghost.GetComponentsInChildren<Collider>(true)) col.enabled = false;
             if (!ghost.activeSelf) ghost.SetActive(true);
@@ -104,30 +121,20 @@ namespace RTS.Construction
             }
 
             var data = currentBuildingData;
-            if (!economy.CanAfford(data.Cost))
+            if (economy == null) economy = PlayerEconomy.GetForPlayer(localPlayerId);
+            if (economy == null || !economy.CanAfford(data.Cost))
             {
                 CancelPlacement();
                 message = "Can't afford it anymore";
                 return false;
             }
 
-            var site = Instantiate(data.Prefab, ghost.transform.position, ghost.transform.rotation);
-            if (!site.activeSelf) site.SetActive(true);
-            var building = site.GetComponent<BuildingController>();
-            if (building == null)
-            {
-                Destroy(site);
-                message = $"{data.BuildingName} prefab has no BuildingController";
-                return false;
-            }
+            Vector3 placePos = ghost.transform.position;
+            Quaternion placeRot = ghost.transform.rotation;
 
-            economy.SpendResources(data.Cost);
-            site.name = data.BuildingName;
-            building.Initialize(data, playerId: 0, economy, startConstructed: false);
-
-            message = $"{data.BuildingName} placed - building for {data.BuildTime:0}s";
+            bool ok = RtsCommandRouter.RequestPlaceBuilding(localPlayerId, data, placePos, placeRot, out message);
             CancelPlacement();
-            return true;
+            return ok;
         }
 
         public void CancelPlacement()

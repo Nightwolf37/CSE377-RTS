@@ -5,6 +5,7 @@ using RTS.Data;
 using RTS.Economy;
 using RTS.Entities;
 using RTS.Buildings;
+using RTS.Networking;
 using RTS.Pathfinding;
 
 namespace RTS.Units
@@ -89,19 +90,32 @@ namespace RTS.Units
         protected override void Awake()
         {
             base.Awake();
-            if (cachedLocalEconomy == null) cachedLocalEconomy = FindFirstObjectByType<PlayerEconomy>();
-            economy = cachedLocalEconomy;
+            if (ownerPlayerId >= 0) economy = PlayerEconomy.GetForPlayer(ownerPlayerId);
+            if (economy == null && !RtsNetworkContext.IsMultiplayerActive)
+            {
+                if (cachedLocalEconomy == null) cachedLocalEconomy = FindFirstObjectByType<PlayerEconomy>();
+                economy = cachedLocalEconomy;
+            }
             nextWanderTime = Time.time + Random.Range(minIdlePause, maxIdlePause);
         }
 
         public override void Initialize(UnitData data, int playerId)
         {
             base.Initialize(data, playerId);
+            economy = PlayerEconomy.GetForPlayer(playerId);
             townCenter = FindTownCenter();
+        }
+
+        public void ApplyNetworkWorkerState(int netCarryingAmount, ResourceType netCarryingType, bool netIsGathering)
+        {
+            carryingAmount = netCarryingAmount;
+            carryingType = netCarryingType;
+            isGathering = netIsGathering;
         }
 
         protected override void Update()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             base.Update();
             if (!IsAlive) return;
             UpdateIdleWandering();
@@ -460,6 +474,10 @@ namespace RTS.Units
 
             if (townCenter != null && townCenter.IsAlive && carryingAmount > 0)
             {
+                if (economy == null || economy.OwnerPlayerId != ownerPlayerId)
+                {
+                    economy = PlayerEconomy.GetForPlayer(ownerPlayerId);
+                }
                 economy?.AddResource(carryingType, carryingAmount);
                 carryingAmount = 0;
                 OnResourcesDeposited?.Invoke();
@@ -668,7 +686,7 @@ namespace RTS.Units
 
             // Deactivate immediately so multiple queues in the same frame never pick this worker twice
             gameObject.SetActive(false);
-            Destroy(gameObject);
+            RtsNetworkContext.DespawnObject(gameObject, 0f);
         }
 
         protected override void Die()

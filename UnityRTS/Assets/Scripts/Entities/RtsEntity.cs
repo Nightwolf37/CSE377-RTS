@@ -1,6 +1,7 @@
 using UnityEngine;
 using System;
 using RTS.Core;
+using RTS.Networking;
 
 namespace RTS.Entities
 {
@@ -40,10 +41,11 @@ namespace RTS.Entities
         }
 
         /// <summary>
-        /// Apply damage to this entity.
+        /// Apply damage to this entity (authoritative Host / offline only).
         /// </summary>
         public virtual void TakeDamage(int damage, RtsEntity attacker = null)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             if (!IsAlive) return;
             if (damage <= 0) return;
 
@@ -59,10 +61,11 @@ namespace RTS.Entities
         }
 
         /// <summary>
-        /// Heal this entity.
+        /// Heal this entity (authoritative Host / offline only).
         /// </summary>
         public virtual void Heal(int amount)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             if (!IsAlive) return;
             if (amount <= 0) return;
 
@@ -73,16 +76,34 @@ namespace RTS.Entities
         }
 
         /// <summary>
-        /// Set health to a specific value (for initialization or cheat codes).
+        /// Set health to a specific value (authoritative Host / offline only).
         /// </summary>
         public virtual void SetHealth(int health)
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
+            bool wasAlive = IsAlive;
             currentHealth = Mathf.Clamp(health, 0, maxHealth);
             OnHealthChanged?.Invoke(currentHealth, maxHealth);
 
-            if (currentHealth <= 0 && IsAlive)
+            if (currentHealth <= 0 && wasAlive)
             {
                 Die();
+            }
+        }
+
+        /// <summary>
+        /// Applies authoritative health and owner values synced over Photon Fusion (client-side mirror).
+        /// </summary>
+        public virtual void ApplyNetworkEntityState(int netCurrentHealth, int netMaxHealth, int netOwnerPlayerId)
+        {
+            bool changed = currentHealth != netCurrentHealth || maxHealth != netMaxHealth;
+            maxHealth = Mathf.Max(1, netMaxHealth);
+            currentHealth = Mathf.Clamp(netCurrentHealth, 0, maxHealth);
+            ownerPlayerId = netOwnerPlayerId;
+
+            if (changed)
+            {
+                OnHealthChanged?.Invoke(currentHealth, maxHealth);
             }
         }
 

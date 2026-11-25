@@ -7685,6 +7685,10 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 4505688270934779625, guid: e21651140acbd7d4fa928a15c5bd54e5, type: 3}
+      propertyPath: SortKey
+      value: 1133675450
+      objectReference: {fileID: 0}
     - target: {fileID: 5591885605662639327, guid: e21651140acbd7d4fa928a15c5bd54e5, type: 3}
       propertyPath: m_LocalPosition.x
       value: -84
@@ -16525,6 +16529,10 @@ PrefabInstance:
     - target: {fileID: 1986093549460666566, guid: 120c07d30733f4343bce8ffe616f936d, type: 3}
       propertyPath: m_LocalEulerAnglesHint.z
       value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 6767511274618518163, guid: 120c07d30733f4343bce8ffe616f936d, type: 3}
+      propertyPath: SortKey
+      value: 4150008777
       objectReference: {fileID: 0}
     - target: {fileID: 8232903785580075575, guid: 120c07d30733f4343bce8ffe616f936d, type: 3}
       propertyPath: m_Name
@@ -35430,6 +35438,56 @@ Transform:
   m_CorrespondingSourceObject: {fileID: 7099285725400804510, guid: b3b254cd23d23154182f60655534de59, type: 3}
   m_PrefabInstance: {fileID: 1431431475}
   m_PrefabAsset: {fileID: 0}
+--- !u!1 &1438261713
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1438261715}
+  - component: {fileID: 1438261714}
+  m_Layer: 0
+  m_Name: RtsNetworkSession
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1438261714
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1438261713}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f6bda30b51864e64dbce409add6e8fd7, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Networking.RtsNetworkSession
+  catalog: {fileID: 11400000, guid: a9aa7cb1e2c8c0c43b9fc96e4e006d83, type: 2}
+  defaultRoomName: RTS-1v1
+  maxPlayers: 2
+  player0TownCenterPos: {x: -84, y: 1.5, z: -84}
+  player1TownCenterPos: {x: 84, y: 1.5, z: 84}
+  showLobbyOverlay: 1
+--- !u!4 &1438261715
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1438261713}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1001 &1442887939
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -37567,6 +37625,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 19fc6032a6832064eb4861de303c4231, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Economy.PlayerEconomy
+  ownerPlayerId: 0
   wood: 200
   iron: 100
   food: 150
@@ -48783,11 +48842,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 376409dc9a8585c49b2251b5ab50ba70, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Pathfinding.PathfindingManager
-  syncInterval: 0.5
+  maxPathBudgetMsPerFrame: 2
+  flowFieldGroupThreshold: 6
   defaultAgentRadius: 0.5
   approachCrowdingPenalty: 3
   drawObstacleGizmos: 1
-  drawGraphVertices: 0
 --- !u!4 &1947002124
 Transform:
   m_ObjectHideFlags: 0
@@ -52970,3 +53029,4 @@ SceneRoots:
   - {fileID: 1603713699}
   - {fileID: 1004622828}
   - {fileID: 2120628040}
+  - {fileID: 1438261715}

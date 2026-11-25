@@ -210,6 +210,10 @@ namespace RTS.EditorTools
             hSo.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(harness);
 
+            // ---- Photon Fusion 2 Multiplayer Session & Prefabs ----
+            var netCatalog = MultiplayerSetupTool.SetupPrefabsAndCatalog(updateGameScene: false);
+            MultiplayerSetupTool.EnsureSessionInOpenScene(netCatalog);
+
             // ---- Save Scene & Register in Build Settings ----
             EditorSceneManager.SaveScene(scene, ScenePath);
             EnsureSceneInBuildSettings(ScenePath);
