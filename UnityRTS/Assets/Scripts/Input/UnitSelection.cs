@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using RTS.Core;
 using RTS.Data;
 using RTS.Units;
 
@@ -31,6 +32,16 @@ namespace RTS.Input
 
         /// <summary>If true, left-clicks are not processed for unit selection (e.g. during building placement).</summary>
         public bool IsPlacingBuilding { get; set; } = false;
+
+        public int ControlledPlayerId => controlledPlayerId;
+
+        /// <summary>Updates which player's units this client can select (0 = Host, 1 = Client).</summary>
+        public void SetControlledPlayerId(int playerId)
+        {
+            if (controlledPlayerId == playerId) return;
+            controlledPlayerId = playerId;
+            ClearSelection();
+        }
 
         private readonly List<UnitController> selectedUnits = new List<UnitController>();
         private readonly Dictionary<UnitController, Color> originalColors = new Dictionary<UnitController, Color>();
@@ -98,6 +109,13 @@ namespace RTS.Input
         private void Update()
         {
             PruneInvalidUnits();
+
+            if (!RTS.Networking.RtsNetworkContext.IsGameplayControlEnabled)
+            {
+                isPointerDown = false;
+                isDragging = false;
+                return;
+            }
 
             var mouse = Mouse.current;
             if (mouse == null) return;
@@ -208,10 +226,10 @@ namespace RTS.Input
             float minY = Mathf.Min(startScreen.y, endScreen.y);
             float maxY = Mathf.Max(startScreen.y, endScreen.y);
 
-            var allUnits = FindObjectsByType<UnitController>(FindObjectsSortMode.None);
+            var allUnits = EntityRegistry.AllUnits;
             bool changed = false;
 
-            for (int i = 0; i < allUnits.Length; i++)
+            for (int i = 0; i < allUnits.Count; i++)
             {
                 var u = allUnits[i];
                 if (u == null || !u.IsAlive || !u.BelongsTo(controlledPlayerId)) continue;
@@ -234,10 +252,10 @@ namespace RTS.Input
 
             if (!additive) ClearSelection();
 
-            var allUnits = FindObjectsByType<UnitController>(FindObjectsSortMode.None);
+            var allUnits = EntityRegistry.AllUnits;
             bool changed = false;
 
-            for (int i = 0; i < allUnits.Length; i++)
+            for (int i = 0; i < allUnits.Count; i++)
             {
                 var u = allUnits[i];
                 if (u == null || !u.IsAlive || !u.BelongsTo(controlledPlayerId)) continue;
@@ -255,7 +273,11 @@ namespace RTS.Input
 
         public bool IsPointerBlocked(Vector2 screenPos)
         {
-            return BlockedRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y));
+            Vector2 inverted = new Vector2(screenPos.x, Screen.height - screenPos.y);
+            if (BlockedRect.Contains(inverted)) return true;
+            var netSession = RTS.Networking.RtsNetworkSession.Instance;
+            if (netSession != null && netSession.GetOverlayRect().Contains(inverted)) return true;
+            return false;
         }
 
         public void Select(UnitController unit)

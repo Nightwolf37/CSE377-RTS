@@ -13,6 +13,8 @@ GameObject:
   - component: {fileID: 8529395823681312325}
   - component: {fileID: 319801822390970218}
   - component: {fileID: 2629054457117177453}
+  - component: {fileID: 5374277560453379359}
+  - component: {fileID: 6978110255002509037}
   m_Layer: 0
   m_Name: Barracks_T2
   m_TagString: Untagged
@@ -137,6 +139,57 @@ MonoBehaviour:
   workerRefundData: {fileID: 11400000, guid: a0d0d6c8ed6a7ed429c42080dc1e0c17, type: 2}
   isConstructed: 0
   constructionProgress: 0
+--- !u!114 &5374277560453379359
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4511808350437584399}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: -1552182283, guid: e725a070cec140c4caffb81624c8c787, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Fusion.Runtime.dll::Fusion.NetworkObject
+  SortKey: 2599675328
+  SendPriority: 1
+  EnableInterpolation: 1
+  Flags: 262146
+  NestedObjects: []
+  NetworkedBehaviours:
+  - {fileID: 6978110255002509037}
+  ForceRemoteRenderTimeframe: 0
+--- !u!114 &6978110255002509037
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4511808350437584399}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 046503227ff9dc84eacacff6d4fa3db2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Networking.NetworkBuildingSync
+  _OwnerPlayerId: 0
+  _BuildingTypeByte: 0
+  _Tier: 0
+  _Health: 0
+  _MaxHealth: 0
+  _IsConstructed:
+    RawValue: 0
+  _ConstructionProgress: 0
+  _IsUpgrading:
+    RawValue: 0
+  _UpgradeProgress: 0
+  _ProductionQueueCount: 0
+  _ProductionProgress: 0
+  _TrainingUnitTypeByte: 0
+  _WorkingBuilders: 0
+  _AssignedBuilders: 0
+  _IsUnreachable:
+    RawValue: 0
+  _FarmWorkingCount: 0
 --- !u!1 &7940043859325438652
 GameObject:
   m_ObjectHideFlags: 0

@@ -5,6 +5,7 @@ using UnityEngine.SceneManagement;
 using RTS.Buildings;
 using RTS.Data;
 using RTS.Entities;
+using RTS.Networking;
 
 namespace RTS.Core
 {
@@ -114,9 +115,47 @@ namespace RTS.Core
             building.OnDestroyed += HandleTownCenterDestroyed;
         }
 
+        public void SetLocalPlayerId(int playerId)
+        {
+            localPlayerId = playerId;
+        }
+
+        public void ResetForMultiplayerMatch(int localId)
+        {
+            localPlayerId = localId;
+            State = MatchState.Playing;
+            WinnerPlayerId = -1;
+            ResultReason = "";
+            ElapsedMatchTime = 0f;
+
+            foreach (var tc in trackedTownCenters)
+            {
+                if (tc != null) tc.OnDestroyed -= HandleTownCenterDestroyed;
+            }
+            trackedTownCenters.Clear();
+            DiscoverTownCenters();
+        }
+
+        public void SetNetworkElapsedTime(float elapsed)
+        {
+            ElapsedMatchTime = elapsed;
+        }
+
+        /// <summary>Applies authoritative match end state replicated from the Host.</summary>
+        public void ApplyNetworkMatchEnd(int winnerPlayerId, string reason)
+        {
+            if (State != MatchState.Playing) return;
+            MatchState result = winnerPlayerId == localPlayerId ? MatchState.Victory : MatchState.Defeat;
+            string localReason = string.IsNullOrEmpty(reason)
+                ? (result == MatchState.Victory ? "Enemy Town Center destroyed!" : "Your Town Center was destroyed!")
+                : reason;
+            EndMatch(result, winnerPlayerId, localReason);
+        }
+
         private void HandleTownCenterDestroyed(RtsEntity destroyedEntity)
         {
             if (State != MatchState.Playing) return;
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
 
             var destroyedTc = destroyedEntity as BuildingController;
             if (destroyedTc == null) return;
@@ -130,9 +169,19 @@ namespace RTS.Core
                 return;
             }
 
+            int winner = FindAnyOtherAliveOwner(lostPlayerId);
+            string reason = $"Player {lostPlayerId + 1}'s Town Center was destroyed!";
+
+            if (RtsNetworkContext.IsMultiplayerActive)
+            {
+                RtsNetworkContext.NotifyMatchEnded(winner, reason);
+                ApplyNetworkMatchEnd(winner, reason);
+                return;
+            }
+
             if (lostPlayerId == localPlayerId)
             {
-                EndMatch(MatchState.Defeat, winnerPlayerId: FindAnyOtherAliveOwner(localPlayerId), "Your Town Center was destroyed!");
+                EndMatch(MatchState.Defeat, winnerPlayerId: winner, "Your Town Center was destroyed!");
             }
             else if (destroyedTc.IsEnemyOf(localPlayerId))
             {
@@ -180,7 +229,7 @@ namespace RTS.Core
             WinnerPlayerId = winnerPlayerId;
             ResultReason = reason;
 
-            if (pauseOnMatchEnd)
+            if (pauseOnMatchEnd && !RtsNetworkContext.IsMultiplayerActive)
             {
                 previousTimeScale = Time.timeScale > 0f ? Time.timeScale : 1f;
                 Time.timeScale = 0f;

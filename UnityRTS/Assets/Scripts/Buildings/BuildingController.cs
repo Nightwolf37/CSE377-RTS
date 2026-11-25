@@ -6,6 +6,7 @@ using RTS.Core;
 using RTS.Data;
 using RTS.Economy;
 using RTS.Entities;
+using RTS.Networking;
 using RTS.Pathfinding;
 using RTS.Units;
 
@@ -28,9 +29,13 @@ namespace RTS.Buildings
         [Tooltip("Worker data used to respawn a conscripted worker if a queued Barracks troop is cancelled")]
         [SerializeField] private UnitData workerRefundData;
 
+        public const float InitialConstructionHealthFraction = 0.10f;
+
         [Header("Construction")]
         [SerializeField] private bool isConstructed = false;
         [SerializeField, Range(0f, 1f)] private float constructionProgress = 0f;
+        private float constructionHpRemainder = 0f;
+        private int constructionStartHealth = 1;
 
         private struct QueuedUnitEntry
         {
@@ -48,7 +53,22 @@ namespace RTS.Buildings
         private bool isUpgrading = false;
         private float upgradeTimer = 0f;
 
+        // Client-side mirrored network state (populated by NetworkBuildingSync on non-authoritative clients)
+        private float networkUpgradeProgress = 0f;
+        private int networkProductionQueueCount = 0;
+        private float networkProductionProgress = 0f;
+        private UnitData networkTrainingUnit = null;
+        public int NetworkWorkingBuilders { get; private set; } = 0;
+        public int NetworkAssignedBuilders { get; private set; } = 0;
+        public bool NetworkIsUnreachable { get; private set; } = false;
+        private bool networkProxyInitialized = false;
+        private bool networkAppliedTintState = false;
+        private bool networkTeamTintApplied = false;
+
         // Properties
+        private bool IsNetworkClientProxy => RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative;
+        /// <summary>False on remote clients until Fusion has synced this building's real position & owner.</summary>
+        public bool IsReadyForVision => !IsNetworkClientProxy || networkProxyInitialized;
         public BuildingData BuildingData => buildingData;
         public BuildingType BuildingType => buildingData != null ? buildingData.Type : BuildingType.House;
         public bool IsConstructed => isConstructed;
@@ -58,15 +78,20 @@ namespace RTS.Buildings
         public float ConstructionProgress => constructionProgress;
         public int CurrentTier => buildingData != null ? buildingData.Tier : 1;
         public bool IsUpgrading => isUpgrading;
-        public float UpgradeProgress => isUpgrading && UpgradeDuration > 0f ? upgradeTimer / UpgradeDuration : 0f;
-        public int ProductionQueueCount => productionQueue.Count;
+        public float UpgradeProgress => IsNetworkClientProxy
+            ? networkUpgradeProgress
+            : (isUpgrading && UpgradeDuration > 0f ? upgradeTimer / UpgradeDuration : 0f);
+        public int ProductionQueueCount => IsNetworkClientProxy ? networkProductionQueueCount : productionQueue.Count;
         public int MaxProductionQueue => buildingData != null ? buildingData.MaxProductionQueue : 10;
         public bool RequiresWorkerToTrain => buildingData != null && buildingData.RequiresWorkerToTrain;
-        public float ProductionProgress =>
-            productionQueue.Count > 0 && productionQueue.Peek().Unit.TrainTime > 0f
+        public float ProductionProgress => IsNetworkClientProxy
+            ? networkProductionProgress
+            : (productionQueue.Count > 0 && productionQueue.Peek().Unit.TrainTime > 0f
                 ? productionTimer / productionQueue.Peek().Unit.TrainTime
-                : 0f;
-        public UnitData CurrentlyTrainingUnit => productionQueue.Count > 0 ? productionQueue.Peek().Unit : null;
+                : 0f);
+        public UnitData CurrentlyTrainingUnit => IsNetworkClientProxy
+            ? networkTrainingUnit
+            : (productionQueue.Count > 0 ? productionQueue.Peek().Unit : null);
         public bool CanTrainUnits => isConstructed && buildingData != null && buildingData.CanTrainUnits;
         public BuildingData UpgradeTarget => buildingData != null ? buildingData.UpgradeTarget : null;
         private float UpgradeDuration => UpgradeTarget != null ? UpgradeTarget.BuildTime : 0f;
@@ -96,6 +121,9 @@ namespace RTS.Buildings
             {
                 isConstructed = false;
                 constructionProgress = 0f;
+                constructionHpRemainder = 0f;
+                constructionStartHealth = Mathf.Max(1, Mathf.RoundToInt(data.MaxHealth * InitialConstructionHealthFraction));
+                SetHealth(constructionStartHealth);
                 SetCollidersSolid(false);
                 ApplyConstructionTint(true);
 
@@ -104,17 +132,128 @@ namespace RTS.Buildings
             }
 
             PathfindingManager.Instance?.NotifyObstaclesChanged();
+            if (RtsNetworkContext.IsMultiplayerActive)
+            {
+                ApplyBuildingTeamTint(playerId);
+            }
             if (Application.isPlaying && BuildingType == BuildingType.TownCenter)
             {
                 MatchManager.GetOrCreate().RegisterTownCenter(this);
             }
         }
 
+        private void ApplyBuildingTeamTint(int playerId)
+        {
+            if (networkTeamTintApplied || playerId < 0) return;
+            networkTeamTintApplied = true;
+            if (BuildingType == BuildingType.TownCenter && CurrentTier == 1) return; // TCs already have distinct team prefabs
+
+            Color accent = RtsNetworkContext.GetTeamAccentColor(playerId);
+            var renderers = GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] == null || renderers[i].material == null) continue;
+                renderers[i].material.color = Color.Lerp(renderers[i].material.color, accent, 0.3f);
+            }
+        }
+
+        /// <summary>
+        /// Applies authoritative building state received from Photon Fusion on remote Clients.
+        /// Mirrors visuals, collider solidity, pathfinding obstacles, upgrades, and HUD progress without local mutation.
+        /// </summary>
+        public void ApplyNetworkBuildingState(
+            BuildingData syncedData,
+            int netOwnerId,
+            int netHealth,
+            int netMaxHealth,
+            bool netIsConstructed,
+            float netConstructionProgress,
+            bool netIsUpgrading,
+            float netUpgradeProgress,
+            int netQueueCount,
+            float netProductionProgress,
+            UnitData netTrainingUnit,
+            int netWorkingBuilders,
+            int netAssignedBuilders,
+            bool netIsUnreachable)
+        {
+            bool firstInit = !networkProxyInitialized;
+            bool wasConstructed = isConstructed;
+            BuildingData prevData = buildingData;
+
+            if (syncedData != null)
+            {
+                buildingData = syncedData;
+            }
+            EnsureFarmControllerIfNeeded();
+
+            base.ApplyNetworkEntityState(netHealth, netMaxHealth, netOwnerId);
+            economy = PlayerEconomy.GetForPlayer(netOwnerId);
+
+            isConstructed = netIsConstructed;
+            constructionProgress = netConstructionProgress;
+            isUpgrading = netIsUpgrading;
+            networkUpgradeProgress = netUpgradeProgress;
+            networkProductionQueueCount = netQueueCount;
+            networkProductionProgress = netProductionProgress;
+            networkTrainingUnit = netTrainingUnit;
+            NetworkWorkingBuilders = netWorkingBuilders;
+            NetworkAssignedBuilders = netAssignedBuilders;
+            NetworkIsUnreachable = netIsUnreachable;
+
+            if (firstInit)
+            {
+                networkProxyInitialized = true;
+                ApplyBuildingTeamTint(netOwnerId);
+                SetCollidersSolid(isConstructed && !IsWalkable);
+                if (isConstructed && !IsWalkable)
+                {
+                    PathfindingManager.GetOrCreate().NotifyObstacleAdded(gameObject, preferCircle: false);
+                }
+                if (BuildingType == BuildingType.TownCenter)
+                {
+                    MatchManager.GetOrCreate().RegisterTownCenter(this);
+                }
+            }
+
+            // Handle construction completion transition on Client
+            if (!firstInit && !wasConstructed && isConstructed)
+            {
+                SetCollidersSolid(!IsWalkable);
+                if (!IsWalkable)
+                {
+                    PathfindingManager.GetOrCreate().NotifyObstacleAdded(gameObject, preferCircle: false);
+                }
+            }
+
+            // Handle tier upgrade visual swap on Client (e.g. TownCenter T1 -> T2, Barracks T1 -> T2)
+            if (!firstInit && prevData != null && syncedData != null && syncedData.Tier > prevData.Tier)
+            {
+                if (networkAppliedTintState)
+                {
+                    ApplyConstructionTint(false);
+                    networkAppliedTintState = false;
+                }
+                if (syncedData.Prefab != null && syncedData.Prefab != prevData.Prefab)
+                {
+                    ApplyUpgradedPrefabVisuals(syncedData.Prefab);
+                }
+                SetCollidersSolid(!IsWalkable);
+                PathfindingManager.GetOrCreate().RefreshObstacles(force: true);
+            }
+
+            bool shouldTint = !isConstructed || isUpgrading;
+            if (shouldTint != networkAppliedTintState)
+            {
+                ApplyConstructionTint(shouldTint);
+                networkAppliedTintState = shouldTint;
+            }
+        }
+
         protected override void Awake()
         {
             base.Awake();
-            // Only auto-bind local PlayerEconomy for player 0 (enemy buildings shouldn't spend/credit player 0's economy)
-            if (economy == null && ownerPlayerId <= 0) economy = FindFirstObjectByType<PlayerEconomy>();
+            if (economy == null && ownerPlayerId >= 0) economy = PlayerEconomy.GetForPlayer(ownerPlayerId);
         }
 
         private void Start()
@@ -163,9 +302,32 @@ namespace RTS.Buildings
             if (isConstructed || buildingData == null) return;
 
             float duration = Mathf.Max(0.01f, buildingData.BuildTime);
+            float prevProgress = constructionProgress;
             constructionProgress = Mathf.Clamp01(constructionProgress + seconds / duration);
+            float deltaProgress = constructionProgress - prevProgress;
 
-            if (constructionProgress >= 1f) CompleteConstruction();
+            // Scale building HP up from initial ghost HP (10%) toward MaxHealth as workers construct it
+            if (deltaProgress > 0f && IsAlive)
+            {
+                int hpGainTotal = Mathf.Max(0, maxHealth - constructionStartHealth);
+                constructionHpRemainder += deltaProgress * hpGainTotal;
+                int wholeGain = Mathf.FloorToInt(constructionHpRemainder);
+                if (wholeGain > 0)
+                {
+                    constructionHpRemainder -= wholeGain;
+                    Heal(wholeGain);
+                }
+            }
+
+            if (constructionProgress >= 1f)
+            {
+                if (constructionHpRemainder >= 0.5f && IsAlive)
+                {
+                    Heal(Mathf.RoundToInt(constructionHpRemainder));
+                    constructionHpRemainder = 0f;
+                }
+                CompleteConstruction();
+            }
         }
 
         private void CompleteConstruction()
@@ -456,19 +618,33 @@ namespace RTS.Buildings
                 pos = PathfindingManager.GetOrCreate().GetSafeSpawnPosition(pos, 0.5f);
             }
 
-            var go = Instantiate(prefab, pos, Quaternion.identity);
-            go.name = $"{data.UnitName}_{go.GetInstanceID()}";
-
-            var unit = go.GetComponent<UnitController>();
-            if (unit == null)
+            UnitController unit;
+            if (RtsNetworkContext.IsMultiplayerActive)
             {
-                Debug.LogError($"[{name}] Prefab for {data.UnitName} has no UnitController.", go);
-                Destroy(go);
-                if (!isRefundRespawn) Refund(entry);
-                return;
+                unit = RtsNetworkContext.SpawnUnit(data, pos, Quaternion.identity, ownerPlayerId, economy);
+                if (unit == null)
+                {
+                    Debug.LogError($"[{name}] Failed to network-spawn unit {data.UnitName}.", this);
+                    if (!isRefundRespawn) Refund(entry);
+                    return;
+                }
             }
+            else
+            {
+                var go = Instantiate(prefab, pos, Quaternion.identity);
+                go.name = $"{data.UnitName}_{go.GetInstanceID()}";
 
-            unit.Initialize(data, ownerPlayerId);
+                unit = go.GetComponent<UnitController>();
+                if (unit == null)
+                {
+                    Debug.LogError($"[{name}] Prefab for {data.UnitName} has no UnitController.", go);
+                    Destroy(go);
+                    if (!isRefundRespawn) Refund(entry);
+                    return;
+                }
+
+                unit.Initialize(data, ownerPlayerId);
+            }
 
             // Free population when the unit actually dies in combat (not when conscripted)
             int popCost = data.PopulationCost;
@@ -653,6 +829,7 @@ namespace RTS.Buildings
 
         private void Update()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             if (!IsAlive) return;
 
             // Construction and upgrade progress are handled by BuildingQueueManager
@@ -674,7 +851,7 @@ namespace RTS.Buildings
 
             base.Die();
             PathfindingManager.Instance?.NotifyObstacleRemoved(gameObject);
-            Destroy(gameObject, 0.5f);
+            RtsNetworkContext.DespawnObject(gameObject, 0.5f);
         }
 
         protected override void OnDestroy()

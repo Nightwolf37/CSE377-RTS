@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using RTS.Economy;
+using RTS.Networking;
 using RTS.Units;
 
 namespace RTS.Buildings
@@ -34,6 +35,7 @@ namespace RTS.Buildings
         private WorkerController[] slots;
         private readonly HashSet<WorkerController> working = new HashSet<WorkerController>();
         private float foodAccumulator = 0f;
+        private int networkedWorkingCount = 0;
 
         public BuildingController Building => building;
         public int MaxWorkers =>
@@ -45,6 +47,8 @@ namespace RTS.Buildings
         {
             get
             {
+                if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+                    return networkedWorkingCount;
                 EnsureSlots();
                 int count = 0;
                 for (int i = 0; i < slots.Length; i++)
@@ -53,20 +57,33 @@ namespace RTS.Buildings
             }
         }
 
-        public int WorkingCount => working.Count;
+        public int WorkingCount => (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative)
+            ? networkedWorkingCount
+            : working.Count;
         public bool IsConstructed => building != null && building.IsConstructed;
         public bool IsOperational => building != null && building.IsAlive && building.IsConstructed;
         public bool HasAvailableSlots => AssignedCount < MaxWorkers;
-        public float SpeedFraction => MaxWorkers > 0 ? (float)working.Count / MaxWorkers : 0f;
+        public float SpeedFraction => MaxWorkers > 0 ? (float)WorkingCount / MaxWorkers : 0f;
         public float CurrentFoodPerSecond => IsOperational ? foodPerSecondAtFullStaff * SpeedFraction : 0f;
 
         public event Action<int> OnFoodProduced;
 
+        public void ApplyNetworkFarmState(int netWorkingCount)
+        {
+            networkedWorkingCount = Mathf.Clamp(netWorkingCount, 0, MaxWorkers);
+        }
+
         private void Awake()
         {
             building = GetComponent<BuildingController>();
-            economy = FindFirstObjectByType<PlayerEconomy>();
+            ResolveEconomy();
             EnsureSlots();
+        }
+
+        private void ResolveEconomy()
+        {
+            int owner = building != null ? building.OwnerPlayerId : 0;
+            economy = PlayerEconomy.GetForPlayer(owner);
         }
 
         private void EnsureSlots()
@@ -196,6 +213,7 @@ namespace RTS.Buildings
 
         private void Update()
         {
+            if (RtsNetworkContext.IsMultiplayerActive && !RtsNetworkContext.IsAuthoritative) return;
             if (!IsOperational) return;
 
             EnsureSlots();
@@ -207,7 +225,10 @@ namespace RTS.Buildings
 
             if (working.Count == 0) return;
 
-            if (economy == null) economy = FindFirstObjectByType<PlayerEconomy>();
+            if (economy == null || (building != null && economy.OwnerPlayerId != building.OwnerPlayerId))
+            {
+                ResolveEconomy();
+            }
             if (economy == null) return;
 
             foodAccumulator += CurrentFoodPerSecond * Time.deltaTime;

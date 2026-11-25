@@ -79,9 +79,9 @@ namespace RTS.AI
                 MatchTime = MatchManager.Instance != null ? MatchManager.Instance.ElapsedMatchTime : Time.time
             };
 
-            if (economy == null && playerId == 0)
+            if (economy == null)
             {
-                economy = UnityEngine.Object.FindFirstObjectByType<PlayerEconomy>();
+                economy = PlayerEconomy.GetForPlayer(playerId);
             }
 
             if (economy != null)

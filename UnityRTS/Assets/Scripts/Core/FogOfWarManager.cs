@@ -161,6 +161,26 @@ namespace RTS.Core
 
         #region Public API
 
+        /// <summary>Assigns which player's Fog of War this local client renders and resets shroud memory.</summary>
+        public void SetLocalPlayerId(int playerId)
+        {
+            localPlayerId = playerId;
+            lastAppliedVisualMode.Clear();
+            ResetFog();
+        }
+
+        /// <summary>Forces an immediate visibility and renderer pass (e.g. after networked map/TC spawn).</summary>
+        public void ForceRefresh()
+        {
+            lastAppliedVisualMode.Clear();
+            forceFullRefresh = true;
+            if (states != null)
+            {
+                RefreshVisibility();
+                ApplySceneObjectVisibility();
+            }
+        }
+
         /// <summary>Toggles Fog of War on/off (restores all hidden/dimmed objects when disabled).</summary>
         public void SetFogEnabled(bool enabled)
         {
@@ -438,7 +458,7 @@ namespace RTS.Core
             for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
-                if (b == null || !b.enabled || !b.IsAlive || !b.BelongsTo(localPlayerId)) continue;
+                if (b == null || !b.enabled || !b.IsAlive || !b.IsReadyForVision || !b.BelongsTo(localPlayerId)) continue;
                 StampCircle(b.transform.position, GetBuildingVisionRange(b));
             }
 
@@ -688,8 +708,8 @@ namespace RTS.Core
 
         private bool HasLiveVisionForPlayer(Vector3 worldPos, int playerId)
         {
-            var buildings = FindObjectsByType<BuildingController>(FindObjectsSortMode.None);
-            for (int i = 0; i < buildings.Length; i++)
+            var buildings = EntityRegistry.AllBuildings;
+            for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
                 if (b == null || !b.IsAlive || !b.BelongsTo(playerId)) continue;
@@ -699,8 +719,8 @@ namespace RTS.Core
                 if (d.sqrMagnitude <= r * r) return true;
             }
 
-            var units = FindObjectsByType<UnitController>(FindObjectsSortMode.None);
-            for (int i = 0; i < units.Length; i++)
+            var units = EntityRegistry.AllUnits;
+            for (int i = 0; i < units.Count; i++)
             {
                 var u = units[i];
                 if (u == null || !u.IsAlive || !u.BelongsTo(playerId)) continue;
