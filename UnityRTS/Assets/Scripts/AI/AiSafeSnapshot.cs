@@ -98,8 +98,8 @@ namespace RTS.AI
             var fog = FogOfWarManager.Instance;
 
             // Units: friendly always included; enemy strictly filtered by active Fog of War visibility
-            var units = UnityEngine.Object.FindObjectsByType<UnitController>(FindObjectsSortMode.None);
-            for (int i = 0; i < units.Length; i++)
+            var units = EntityRegistry.AllUnits;
+            for (int i = 0; i < units.Count; i++)
             {
                 var u = units[i];
                 if (u == null || !u.IsAlive) continue;
@@ -123,8 +123,8 @@ namespace RTS.AI
             }
 
             // Buildings: friendly always included; enemy strictly filtered by active Fog of War visibility
-            var buildings = UnityEngine.Object.FindObjectsByType<BuildingController>(FindObjectsSortMode.None);
-            for (int i = 0; i < buildings.Length; i++)
+            var buildings = EntityRegistry.AllBuildings;
+            for (int i = 0; i < buildings.Count; i++)
             {
                 var b = buildings[i];
                 if (b == null || !b.IsAlive) continue;
@@ -150,8 +150,8 @@ namespace RTS.AI
             }
 
             // Resources: only discovered (Explored or Visible) resource nodes are exposed
-            var nodes = UnityEngine.Object.FindObjectsByType<ResourceNode>(FindObjectsSortMode.None);
-            for (int i = 0; i < nodes.Length; i++)
+            var nodes = EntityRegistry.AllResourceNodes;
+            for (int i = 0; i < nodes.Count; i++)
             {
                 var n = nodes[i];
                 if (n == null || n.IsDepleted) continue;

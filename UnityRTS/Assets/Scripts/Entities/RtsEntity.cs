@@ -1,5 +1,6 @@
 using UnityEngine;
 using System;
+using RTS.Core;
 
 namespace RTS.Entities
 {
@@ -129,8 +130,19 @@ namespace RTS.Entities
             currentHealth = maxHealth;
         }
 
+        protected virtual void OnEnable()
+        {
+            EntityRegistry.RegisterEntity(this);
+        }
+
+        protected virtual void OnDisable()
+        {
+            EntityRegistry.UnregisterEntity(this);
+        }
+
         protected virtual void OnDestroy()
         {
+            EntityRegistry.UnregisterEntity(this);
             // Clean up event listeners
             OnHealthChanged = null;
             OnDestroyed = null;

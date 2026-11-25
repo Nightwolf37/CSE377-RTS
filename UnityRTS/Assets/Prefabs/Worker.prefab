@@ -186,5 +186,5 @@ MonoBehaviour:
   buildRange: 1
   wanderWhenIdle: 1
   idleWanderSpeedScale: 0.55
-  minIdlePause: 1.5
-  maxIdlePause: 4
+  minIdlePause: 6
+  maxIdlePause: 14
