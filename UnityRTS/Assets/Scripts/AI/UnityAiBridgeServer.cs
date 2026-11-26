@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -446,6 +447,10 @@ namespace RTS.AI
             {
                 return JsonError(504, "Main-thread dispatch timed out.");
             }
+            catch (AggregateException aex) when (IsCancellationOrDisposalException(aex))
+            {
+                return JsonError(503, "Bridge server is shutting down.");
+            }
             catch (OperationCanceledException)
             {
                 return JsonError(503, "Bridge server is shutting down.");
@@ -538,12 +543,50 @@ namespace RTS.AI
                 }
             });
 
-            if (!tcs.Task.Wait(mainThreadTimeoutMs, ct))
+            try
             {
-                throw new TimeoutException("Unity main thread did not process the request in time.");
+                if (!tcs.Task.Wait(mainThreadTimeoutMs, ct))
+                {
+                    throw new TimeoutException("Unity main thread did not process the request in time.");
+                }
+            }
+            catch (AggregateException aex)
+            {
+                var flattened = aex.Flatten();
+                if (IsCancellationOrDisposalException(flattened))
+                {
+                    throw new OperationCanceledException("Bridge server is shutting down.", flattened);
+                }
+
+                if (flattened.InnerExceptions.Count == 1)
+                {
+                    ExceptionDispatchInfo.Capture(flattened.InnerExceptions[0]).Throw();
+                }
+
+                throw;
             }
 
             return tcs.Task.GetAwaiter().GetResult();
+        }
+
+        private static bool IsCancellationOrDisposalException(AggregateException aex)
+        {
+            var flattened = aex.Flatten();
+            if (flattened.InnerExceptions.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < flattened.InnerExceptions.Count; i++)
+            {
+                var inner = flattened.InnerExceptions[i];
+                if (!(inner is OperationCanceledException) && !(inner is ObjectDisposedException))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private bool IsAuthorized(string authHeader)

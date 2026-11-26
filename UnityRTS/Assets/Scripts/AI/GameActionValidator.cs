@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
 using Newtonsoft.Json.Linq;
@@ -163,13 +165,64 @@ namespace RTS.AI
                 throw new JsonSerializationException($"Property '{propName}' in Vector3 must be a finite number.");
             }
 
-            double d = Convert.ToDouble(reader.Value);
+            if (!TryConvertToFiniteDouble(reader.Value, out double d))
+            {
+                throw new JsonSerializationException($"Property '{propName}' in Vector3 must be finite.");
+            }
+
             float f = (float)d;
-            if (double.IsNaN(d) || double.IsInfinity(d) || float.IsNaN(f) || float.IsInfinity(f))
+            if (float.IsNaN(f) || float.IsInfinity(f))
             {
                 throw new JsonSerializationException($"Property '{propName}' in Vector3 must be finite.");
             }
             return f;
+        }
+
+        internal static bool TryConvertToFiniteDouble(object rawValue, out double value)
+        {
+            value = 0.0;
+            if (rawValue == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (rawValue is double d)
+                {
+                    value = d;
+                }
+                else if (rawValue is float f)
+                {
+                    value = f;
+                }
+                else if (rawValue is decimal dec)
+                {
+                    value = (double)dec;
+                }
+                else if (rawValue is System.Numerics.BigInteger bi)
+                {
+                    value = (double)bi;
+                }
+                else
+                {
+                    value = Convert.ToDouble(rawValue, CultureInfo.InvariantCulture);
+                }
+            }
+            catch (InvalidCastException)
+            {
+                return false;
+            }
+            catch (OverflowException)
+            {
+                return false;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+            return !double.IsNaN(value) && !double.IsInfinity(value);
         }
     }
 
@@ -183,7 +236,8 @@ namespace RTS.AI
             var settings = new JsonSerializerSettings
             {
                 MissingMemberHandling = MissingMemberHandling.Error,
-                FloatParseHandling = FloatParseHandling.Double
+                FloatParseHandling = FloatParseHandling.Double,
+                DateParseHandling = DateParseHandling.None
             };
             settings.Converters.Add(new StringEnumConverter { AllowIntegerValues = false });
             settings.Converters.Add(new Vector3JsonConverter());
@@ -271,10 +325,22 @@ namespace RTS.AI
             JObject root;
             try
             {
-                var token = JToken.Parse(json, new JsonLoadSettings
+                JToken token;
+                using (var sr = new StringReader(json))
+                using (var reader = new JsonTextReader(sr)
                 {
-                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
-                });
+                    DateParseHandling = DateParseHandling.None,
+                    FloatParseHandling = FloatParseHandling.Double
+                })
+                {
+                    token = JToken.Load(reader, new JsonLoadSettings
+                    {
+                        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                    });
+                    while (reader.Read())
+                    {
+                    }
+                }
                 root = token as JObject;
                 if (root == null)
                 {
@@ -350,10 +416,9 @@ namespace RTS.AI
                     return null;
                 }
 
-                double confDouble = Convert.ToDouble(((JValue)confProp.Value).Value, System.Globalization.CultureInfo.InvariantCulture);
-                if (double.IsNaN(confDouble) || double.IsInfinity(confDouble) || confDouble < 0.0 || confDouble > 1.0)
+                if (!TryGetFiniteDouble(confProp.Value, out double confDouble) || confDouble < 0.0 || confDouble > 1.0)
                 {
-                    error = "Confidence must be between 0.0 and 1.0.";
+                    error = "Confidence must be a finite number between 0.0 and 1.0.";
                     return null;
                 }
             }
@@ -419,9 +484,9 @@ namespace RTS.AI
                 }
 
                 var targetIdProp = actionObj.Property("TargetEntityInstanceId", StringComparison.Ordinal);
-                if (targetIdProp != null && targetIdProp.Value.Type != JTokenType.Integer)
+                if (targetIdProp != null && !TryGetInt32(targetIdProp.Value, out _))
                 {
-                    error = $"Action {i}: TargetEntityInstanceId must be an integer.";
+                    error = $"Action {i}: TargetEntityInstanceId must be a 32-bit integer.";
                     return null;
                 }
 
@@ -437,9 +502,9 @@ namespace RTS.AI
                     var idArray = (JArray)unitIdsProp.Value;
                     for (int j = 0; j < idArray.Count; j++)
                     {
-                        if (idArray[j].Type != JTokenType.Integer)
+                        if (!TryGetInt32(idArray[j], out _))
                         {
-                            error = $"Action {i}: UnitInstanceIds must contain only integers.";
+                            error = $"Action {i}: UnitInstanceIds must contain only 32-bit integers.";
                             return null;
                         }
                     }
@@ -523,6 +588,56 @@ namespace RTS.AI
             return plan;
         }
 
+        private static bool TryGetFiniteDouble(JToken token, out double value)
+        {
+            value = 0.0;
+            if (!(token is JValue jv))
+            {
+                return false;
+            }
+
+            if (jv.Type != JTokenType.Float && jv.Type != JTokenType.Integer)
+            {
+                return false;
+            }
+
+            return Vector3JsonConverter.TryConvertToFiniteDouble(jv.Value, out value);
+        }
+
+        private static bool TryGetInt32(JToken token, out int value)
+        {
+            value = 0;
+            if (!(token is JValue jv) || jv.Type != JTokenType.Integer || jv.Value == null)
+            {
+                return false;
+            }
+
+            if (jv.Value is System.Numerics.BigInteger)
+            {
+                return false;
+            }
+
+            try
+            {
+                long l = Convert.ToInt64(jv.Value, CultureInfo.InvariantCulture);
+                if (l < int.MinValue || l > int.MaxValue)
+                {
+                    return false;
+                }
+
+                value = (int)l;
+                return true;
+            }
+            catch (InvalidCastException)
+            {
+                return false;
+            }
+            catch (OverflowException)
+            {
+                return false;
+            }
+        }
+
         private static bool ValidateVector3JObject(int actionIndex, JToken token, out string error)
         {
             error = null;
@@ -547,9 +662,14 @@ namespace RTS.AI
                     return false;
                 }
 
-                double d = Convert.ToDouble(((JValue)prop.Value).Value, System.Globalization.CultureInfo.InvariantCulture);
+                if (!TryGetFiniteDouble(prop.Value, out double d))
+                {
+                    error = $"Action {actionIndex}: TargetPosition.{prop.Name} must be finite.";
+                    return false;
+                }
+
                 float f = (float)d;
-                if (double.IsNaN(d) || double.IsInfinity(d) || float.IsNaN(f) || float.IsInfinity(f))
+                if (float.IsNaN(f) || float.IsInfinity(f))
                 {
                     error = $"Action {actionIndex}: TargetPosition.{prop.Name} must be finite.";
                     return false;
