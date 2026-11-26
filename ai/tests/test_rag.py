@@ -211,6 +211,47 @@ class RagKnowledgeBaseTestCase(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 search_knowledge("trebuchet", index_dir=Path(missing_dir) / "missing")
 
+        # Paths containing spaces and URI-reserved characters (#) must still open read-only.
+        with tempfile.TemporaryDirectory() as base_dir:
+            special_dir = Path(base_dir) / "rag index #1"
+            build_index(DEFAULT_KNOWLEDGE_DIR, special_dir)
+            uri_results = search_knowledge("Trebuchet", top_k=1, index_dir=special_dir)
+            self.assertEqual(len(uri_results), 1)
+            self.assertEqual(uri_results[0]["entity_name"], "Trebuchet")
+
+    def test_recall_core_economy_upgrades_and_rules(self) -> None:
+        barracks_t2 = search_knowledge(
+            "Barracks T2 upgrade cost",
+            top_k=3,
+            index_dir=self.index_dir,
+        )
+        self.assertGreater(len(barracks_t2), 0)
+        self.assertEqual(barracks_t2[0]["doc_id"], "tech_upgrade_barracks_t2")
+        self.assertEqual(
+            barracks_t2[0]["metadata"]["cost"],
+            {"wood": 100, "iron": 100, "food": 0, "gold": 50},
+        )
+
+        # Ensure TownCenter_T2 Upgrade aliases do not falsely include barracks tokens.
+        chunks = json.loads((self.index_dir / "chunks.json").read_text(encoding="utf-8"))
+        tc_upgrade = next(c for c in chunks if c["doc_id"] == "tech_upgrade_towncenter_t2")
+        self.assertNotIn("barracks", tc_upgrade["aliases"].lower())
+
+        core_checks = [
+            ("House population bonus", "building_house"),
+            ("Farm worker slots", "econ_node_farm"),
+            ("how do I win the game?", "rule_victory_defeat_conditions"),
+            ("Fog of War vision range", "rule_fog_of_war_vision_ranges"),
+        ]
+        for query, expected_doc_id in core_checks:
+            results = search_knowledge(query, top_k=3, index_dir=self.index_dir)
+            doc_ids = [r["doc_id"] for r in results]
+            self.assertIn(
+                expected_doc_id,
+                doc_ids,
+                msg=f"{expected_doc_id} missing from top-3 for query={query!r}: {doc_ids}",
+            )
+
     def test_ground_truth_knowledge_files(self) -> None:
         units = json.loads((DEFAULT_KNOWLEDGE_DIR / "units.json").read_text(encoding="utf-8"))["units"]
         tech = json.loads((DEFAULT_KNOWLEDGE_DIR / "technologies.json").read_text(encoding="utf-8"))

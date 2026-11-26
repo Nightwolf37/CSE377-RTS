@@ -234,7 +234,7 @@ def _build_technology_chunks(tech_data: dict[str, Any]) -> list[dict[str, Any]]:
 
         aliases = (
             f"{from_bldg.lower()} {to_bldg.lower()} upgrade cost "
-            f"tc t2 town center tier 2 barracks t2"
+            f"tc t2 town center tier 2"
             if "TownCenter" in to_bldg
             else f"{from_bldg.lower()} {to_bldg.lower()} upgrade cost barracks t2 tier 2"
         )

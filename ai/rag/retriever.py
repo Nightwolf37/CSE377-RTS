@@ -150,7 +150,7 @@ def search_knowledge(
     if not fts_expr:
         return []
 
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = conn.execute(
             """
