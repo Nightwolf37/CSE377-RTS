@@ -265,6 +265,29 @@ namespace RTS.AI
     /// </summary>
     public static class GameActionValidator
     {
+        private static RtsNetworkCatalog _cachedResourcesCatalog;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            _cachedResourcesCatalog = null;
+        }
+
+        private static RtsNetworkCatalog ResolveCatalog()
+        {
+            if (RtsNetworkSession.Instance != null && RtsNetworkSession.Instance.Catalog != null)
+            {
+                return RtsNetworkSession.Instance.Catalog;
+            }
+
+            if (_cachedResourcesCatalog == null)
+            {
+                _cachedResourcesCatalog = Resources.Load<RtsNetworkCatalog>("RtsNetworkCatalog");
+            }
+
+            return _cachedResourcesCatalog;
+        }
+
         private static readonly HashSet<string> AllowedPostures = new HashSet<string>(StringComparer.Ordinal)
         {
             "defend",
@@ -810,7 +833,7 @@ namespace RTS.AI
                 return false;
             }
 
-            var catalog = RtsNetworkSession.Instance != null ? RtsNetworkSession.Instance.Catalog : null;
+            var catalog = ResolveCatalog();
             bool allOk = true;
 
             for (int i = 0; i < plan.Actions.Count; i++)
@@ -955,7 +978,7 @@ namespace RTS.AI
             estimate.ProjectedPopulation = projectedPop;
             estimate.AvailableWorkers = availableWorkers;
 
-            var catalog = RtsNetworkSession.Instance != null ? RtsNetworkSession.Instance.Catalog : null;
+            var catalog = ResolveCatalog();
             var fog = FogOfWarManager.Instance;
             float mapHalfExtent = fog != null ? fog.MapHalfExtent : 120f;
 
@@ -1214,7 +1237,7 @@ namespace RTS.AI
                             break;
                         }
 
-                        if (fog == null || !fog.IsEntityVisibleToPlayer(target, localPlayerId))
+                        if (!VisibilityService.CanSeeEntity(target, localPlayerId, fog))
                         {
                             if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: target is not visible through Fog of War", out failureReason))
                                 return false;

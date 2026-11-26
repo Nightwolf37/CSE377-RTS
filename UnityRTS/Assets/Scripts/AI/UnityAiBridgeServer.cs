@@ -239,6 +239,14 @@ namespace RTS.AI
 
         private void GenerateSessionToken()
         {
+            string envToken = Environment.GetEnvironmentVariable("UNITY_BRIDGE_TOKEN");
+            if (TryNormalizeEnvToken(envToken, out string configuredToken))
+            {
+                sessionToken = configuredToken;
+                expectedAuthHeaderBytes = Encoding.ASCII.GetBytes("Bearer " + sessionToken);
+                return;
+            }
+
             byte[] tokenBytes = new byte[32];
             using (var rng = RandomNumberGenerator.Create())
             {
@@ -253,6 +261,27 @@ namespace RTS.AI
 
             sessionToken = sb.ToString();
             expectedAuthHeaderBytes = Encoding.ASCII.GetBytes("Bearer " + sessionToken);
+        }
+
+        private static bool TryNormalizeEnvToken(string raw, out string token)
+        {
+            token = null;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+
+            string trimmed = raw.Trim();
+            if (trimmed.Length < 8)
+                return false;
+
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                if (c < 0x21 || c > 0x7E)
+                    return false;
+            }
+
+            token = trimmed;
+            return true;
         }
 
         private void WriteSessionFile(int boundPort)
@@ -473,6 +502,16 @@ namespace RTS.AI
 
             if (!valid)
             {
+                if (estimate != null && estimate.IsValid)
+                {
+                    estimate.IsValid = false;
+                    estimate.FailureReason = failureReason;
+                    if (!string.IsNullOrEmpty(failureReason) && !estimate.MissingPrerequisites.Contains(failureReason))
+                    {
+                        estimate.MissingPrerequisites.Add(failureReason);
+                    }
+                }
+
                 return (422, new
                 {
                     accepted = false,
