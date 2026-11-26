@@ -1,0 +1,174 @@
+{
+  "MatchId": "match-mock-early-001",
+  "SnapshotSequence": 12,
+  "PlayerId": 0,
+  "MatchTime": 68.5,
+  "Wood": 260,
+  "Iron": 140,
+  "Food": 175,
+  "Gold": 20,
+  "CurrentPopulation": 6,
+  "MaxPopulation": 10,
+  "TechTier": 1,
+  "IdleWorkerCount": 1,
+  "BusyWorkerCount": 3,
+  "FriendlyUnits": [
+    {
+      "InstanceId": 1001,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Idle",
+      "Position": { "x": -80.0, "y": 0.0, "z": -79.0 }
+    },
+    {
+      "InstanceId": 1002,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -68.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 1003,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -64.0, "y": 0.0, "z": -82.0 }
+    },
+    {
+      "InstanceId": 1004,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Building",
+      "Position": { "x": -72.0, "y": 0.0, "z": -88.0 }
+    },
+    {
+      "InstanceId": 1005,
+      "Type": "Swordsman",
+      "OwnerPlayerId": 0,
+      "Health": 120,
+      "MaxHealth": 120,
+      "State": "Idle",
+      "Position": { "x": -70.0, "y": 0.0, "z": -70.0 }
+    },
+    {
+      "InstanceId": 1006,
+      "Type": "Archer",
+      "OwnerPlayerId": 0,
+      "Health": 80,
+      "MaxHealth": 80,
+      "State": "Idle",
+      "Position": { "x": -71.5, "y": 0.0, "z": -71.5 }
+    }
+  ],
+  "FriendlyBuildings": [
+    {
+      "InstanceId": 2001,
+      "Type": "TownCenter",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 2500,
+      "MaxHealth": 2500,
+      "ProductionQueueCount": 1,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": "Worker",
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -84.0, "y": 1.5, "z": -84.0 }
+    },
+    {
+      "InstanceId": 2002,
+      "Type": "House",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 400,
+      "MaxHealth": 400,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -92.0, "y": 0.0, "z": -80.0 }
+    },
+    {
+      "InstanceId": 2003,
+      "Type": "Farm",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 500,
+      "MaxHealth": 500,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 1,
+      "MaxWorkerSlots": 4,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -84.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 2004,
+      "Type": "Barracks",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 1200,
+      "MaxHealth": 1200,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -74.0, "y": 0.0, "z": -76.0 }
+    },
+    {
+      "InstanceId": 2005,
+      "Type": "House",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": false,
+      "Health": 180,
+      "MaxHealth": 400,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 1,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 0.45,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -72.0, "y": 0.0, "z": -88.0 }
+    }
+  ],
+  "VisibleEnemyUnits": [],
+  "VisibleEnemyBuildings": [],
+  "DiscoveredResources": [
+    {
+      "InstanceId": 3001,
+      "ResourceType": "Wood",
+      "Remaining": 10,
+      "Position": { "x": -68.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 3002,
+      "ResourceType": "Iron",
+      "Remaining": 270,
+      "Position": { "x": -64.0, "y": 0.0, "z": -82.0 }
+    }
+  ]
+}
