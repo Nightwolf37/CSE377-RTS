@@ -401,6 +401,30 @@ class UnityBridgeClient:
         snap = self.get_snapshot()
         return self._estimate_plan_cost_locally(actions, snap)
 
+    def propose_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Forward a schema-valid ActionPlan to Unity POST /propose-plan (HITL queue only)."""
+        if not isinstance(plan, dict):
+            raise BridgeClientError("ActionPlan must be a JSON object.")
+        for key in plan:
+            if str(key).lower() == "playerid":
+                raise BridgeClientError("PlayerId must not be supplied in ActionPlan.")
+
+        errors = sorted(self._plan_validator.iter_errors(plan), key=lambda e: list(e.path))
+        if errors:
+            raise BridgeClientError(f"ActionPlan schema validation failed: {errors[0].message}")
+
+        if self.is_mock_mode:
+            est = self.estimate_plan_cost(plan["Actions"])
+            return {
+                "accepted": bool(est.get("is_valid")),
+                "valid": bool(est.get("is_valid")),
+                "planId": plan.get("PlanId"),
+                "mode": "mock",
+                "estimate": est,
+            }
+
+        return self._request_json("POST", "/propose-plan", payload=plan)
+
     @staticmethod
     def _normalize_unity_estimate(raw: dict[str, Any]) -> dict[str, Any]:
         return {
