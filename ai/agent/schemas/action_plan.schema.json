@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cse377-rts.local/schemas/action_plan.schema.json",
+  "title": "ActionPlan",
+  "description": "Strict AI Strategic Commander ActionPlan matching RTS.AI.ActionPlan and RTS.AI.AiAction. PlayerId is intentionally omitted and forbidden so Unity always binds PlayerId from RtsNetworkContext.LocalPlayerId.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "PlanId",
+    "Summary",
+    "Actions"
+  ],
+  "properties": {
+    "PlanId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Unique identifier for this proposed action plan."
+    },
+    "Summary": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Concise human-readable summary of the proposed plan for HITL approval."
+    },
+    "Rationale": {
+      "type": "string",
+      "description": "Optional strategic reasoning supporting the proposed actions."
+    },
+    "Posture": {
+      "type": "string",
+      "enum": [
+        "defend",
+        "counter",
+        "expand",
+        "tech_up",
+        "siege",
+        "economy"
+      ],
+      "description": "Optional tactical posture classification."
+    },
+    "Confidence": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Optional model confidence score in [0.0, 1.0]."
+    },
+    "Actions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/AiAction"
+      },
+      "description": "Ordered list of atomic RTS commands to validate and propose."
+    }
+  },
+  "$defs": {
+    "Vector3Dto": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      }
+    },
+    "AiAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "Type"
+      ],
+      "properties": {
+        "Type": {
+          "type": "string",
+          "enum": [
+            "TrainUnit",
+            "PlaceBuilding",
+            "UpgradeBuilding",
+            "MoveUnits",
+            "AttackTarget",
+            "AssignWorkersToResource",
+            "AssignWorkersToFarm",
+            "StopUnits"
+          ]
+        },
+        "UnitType": {
+          "type": "string",
+          "enum": [
+            "Worker",
+            "Swordsman",
+            "Archer",
+            "Spearman",
+            "Cavalry",
+            "Catapult",
+            "Trebuchet"
+          ]
+        },
+        "BuildingType": {
+          "type": "string",
+          "enum": [
+            "TownCenter",
+            "House",
+            "Farm",
+            "Barracks",
+            "Stables",
+            "Engineer"
+          ]
+        },
+        "ResourceType": {
+          "type": "string",
+          "enum": [
+            "Wood",
+            "Iron",
+            "Food",
+            "Gold"
+          ]
+        },
+        "TargetPosition": {
+          "$ref": "#/$defs/Vector3Dto"
+        },
+        "TargetEntityInstanceId": {
+          "type": "integer"
+        },
+        "UnitInstanceIds": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "TrainUnit"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "UnitType"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "PlaceBuilding"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "BuildingType",
+              "TargetPosition"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "UpgradeBuilding"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "BuildingType"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "MoveUnits"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "UnitInstanceIds",
+              "TargetPosition"
+            ],
+            "properties": {
+              "UnitInstanceIds": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "AttackTarget"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "UnitInstanceIds",
+              "TargetEntityInstanceId"
+            ],
+            "properties": {
+              "UnitInstanceIds": {
+                "minItems": 1
+              },
+              "TargetEntityInstanceId": {
+                "not": {
+                  "const": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "AssignWorkersToResource"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "UnitInstanceIds",
+              "ResourceType"
+            ],
+            "properties": {
+              "UnitInstanceIds": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "AssignWorkersToFarm"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "UnitInstanceIds"
+            ],
+            "properties": {
+              "UnitInstanceIds": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "Type": {
+                "const": "StopUnits"
+              }
+            },
+            "required": [
+              "Type"
+            ]
+          },
+          "then": {
+            "required": [
+              "UnitInstanceIds"
+            ],
+            "properties": {
+              "UnitInstanceIds": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
