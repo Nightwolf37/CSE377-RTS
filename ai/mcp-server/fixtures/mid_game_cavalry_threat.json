@@ -1,0 +1,253 @@
+{
+  "MatchId": "match-mock-mid-002",
+  "SnapshotSequence": 47,
+  "PlayerId": 0,
+  "MatchTime": 245.0,
+  "Wood": 480,
+  "Iron": 320,
+  "Food": 310,
+  "Gold": 180,
+  "CurrentPopulation": 11,
+  "MaxPopulation": 15,
+  "TechTier": 2,
+  "IdleWorkerCount": 2,
+  "BusyWorkerCount": 4,
+  "FriendlyUnits": [
+    {
+      "InstanceId": 1101,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Idle",
+      "Position": { "x": -78.0, "y": 0.0, "z": -80.0 }
+    },
+    {
+      "InstanceId": 1102,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Idle",
+      "Position": { "x": -79.0, "y": 0.0, "z": -81.0 }
+    },
+    {
+      "InstanceId": 1103,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -22.0, "y": 0.0, "z": -18.0 }
+    },
+    {
+      "InstanceId": 1104,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -65.0, "y": 0.0, "z": -82.0 }
+    },
+    {
+      "InstanceId": 1105,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -84.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 1106,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -85.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 1107,
+      "Type": "Swordsman",
+      "OwnerPlayerId": 0,
+      "Health": 100,
+      "MaxHealth": 120,
+      "State": "Attacking",
+      "Position": { "x": -35.0, "y": 0.0, "z": -32.0 }
+    },
+    {
+      "InstanceId": 1108,
+      "Type": "Swordsman",
+      "OwnerPlayerId": 0,
+      "Health": 120,
+      "MaxHealth": 120,
+      "State": "Attacking",
+      "Position": { "x": -36.0, "y": 0.0, "z": -33.0 }
+    },
+    {
+      "InstanceId": 1109,
+      "Type": "Archer",
+      "OwnerPlayerId": 0,
+      "Health": 80,
+      "MaxHealth": 80,
+      "State": "Attacking",
+      "Position": { "x": -40.0, "y": 0.0, "z": -38.0 }
+    },
+    {
+      "InstanceId": 1110,
+      "Type": "Spearman",
+      "OwnerPlayerId": 0,
+      "Health": 90,
+      "MaxHealth": 100,
+      "State": "Moving",
+      "Position": { "x": -48.0, "y": 0.0, "z": -45.0 }
+    },
+    {
+      "InstanceId": 1111,
+      "Type": "Spearman",
+      "OwnerPlayerId": 0,
+      "Health": 100,
+      "MaxHealth": 100,
+      "State": "Idle",
+      "Position": { "x": -62.0, "y": 0.0, "z": -60.0 }
+    }
+  ],
+  "FriendlyBuildings": [
+    {
+      "InstanceId": 2101,
+      "Type": "TownCenter",
+      "Tier": 2,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 3500,
+      "MaxHealth": 3500,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -84.0, "y": 1.5, "z": -84.0 }
+    },
+    {
+      "InstanceId": 2102,
+      "Type": "Barracks",
+      "Tier": 2,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 1500,
+      "MaxHealth": 1500,
+      "ProductionQueueCount": 2,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": "Spearman",
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -70.0, "y": 0.0, "z": -70.0 }
+    },
+    {
+      "InstanceId": 2103,
+      "Type": "Barracks",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 1200,
+      "MaxHealth": 1200,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -64.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 2104,
+      "Type": "Engineer",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 1400,
+      "MaxHealth": 1400,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -76.0, "y": 0.0, "z": -66.0 }
+    },
+    {
+      "InstanceId": 2105,
+      "Type": "Farm",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 500,
+      "MaxHealth": 500,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 2,
+      "MaxWorkerSlots": 4,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -84.0, "y": 0.0, "z": -74.0 }
+    }
+  ],
+  "VisibleEnemyUnits": [
+    {
+      "InstanceId": 5001,
+      "Type": "Cavalry",
+      "OwnerPlayerId": 1,
+      "Health": 160,
+      "MaxHealth": 180,
+      "State": "Attacking",
+      "Position": { "x": -32.0, "y": 0.0, "z": -30.0 }
+    },
+    {
+      "InstanceId": 5002,
+      "Type": "Cavalry",
+      "OwnerPlayerId": 1,
+      "Health": 180,
+      "MaxHealth": 180,
+      "State": "Moving",
+      "Position": { "x": -29.0, "y": 0.0, "z": -28.0 }
+    },
+    {
+      "InstanceId": 5003,
+      "Type": "Archer",
+      "OwnerPlayerId": 1,
+      "Health": 80,
+      "MaxHealth": 80,
+      "State": "Attacking",
+      "Position": { "x": -25.0, "y": 0.0, "z": -26.0 }
+    }
+  ],
+  "VisibleEnemyBuildings": [],
+  "DiscoveredResources": [
+    {
+      "InstanceId": 3101,
+      "ResourceType": "Wood",
+      "Remaining": 10,
+      "Position": { "x": -68.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 3102,
+      "ResourceType": "Iron",
+      "Remaining": 210,
+      "Position": { "x": -65.0, "y": 0.0, "z": -82.0 }
+    },
+    {
+      "InstanceId": 3103,
+      "ResourceType": "Gold",
+      "Remaining": 240,
+      "Position": { "x": -22.0, "y": 0.0, "z": -18.0 }
+    }
+  ]
+}
