@@ -1,0 +1,422 @@
+{
+  "schema_version": "1.0",
+  "source": "UnityRTS/Assets/Data/*.asset & UnityRTS/Assets/Prefabs/Projectiles/*.prefab",
+  "units": [
+    {
+      "id": "worker",
+      "name": "Worker",
+      "enum_type": 0,
+      "role": "economy_builder",
+      "is_military": false,
+      "is_siege": false,
+      "stats": {
+        "max_health": 50,
+        "damage": 3,
+        "speed": 4.0,
+        "attack_range": 1.5,
+        "attack_cooldown": 1.2,
+        "aggro_range": 3.5,
+        "vision_range": 15.0,
+        "splash_radius": 0.0,
+        "building_damage_multiplier": 1.0,
+        "is_ranged": false,
+        "projectile_speed": 18.0,
+        "projectile_arc_height": 1.5,
+        "projectile_homing": null
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 0,
+        "food": 50,
+        "gold": 0
+      },
+      "train_time": 5.0,
+      "population_cost": 1,
+      "worker_cost": 0,
+      "required_tier": 1,
+      "effective_tech_tier": 1,
+      "trained_at": [
+        "TownCenter_T1",
+        "TownCenter_T2"
+      ],
+      "counter_modifiers": [],
+      "counters": [],
+      "weak_against": [
+        "Swordsman",
+        "Archer",
+        "Spearman",
+        "Cavalry",
+        "Catapult",
+        "Trebuchet"
+      ],
+      "aliases": [
+        "worker",
+        "villager",
+        "peasant",
+        "builder",
+        "gatherer",
+        "harvester",
+        "conscript"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Worker.asset",
+      "prefab_guid": "4b3e7f821719c054482ee306f114cf18",
+      "notes": "Gathers Wood, Iron, and Gold (carry capacity 10), tends Farms, constructs and upgrades buildings (max 4 builders at 0.25x speed each), and is conscripted (despawned) when queueing military units at Barracks, Barracks_T2, Stables, or Engineer. Players start with 0 Workers and must train them at the Town Center."
+    },
+    {
+      "id": "swordsman",
+      "name": "Swordsman",
+      "enum_type": 1,
+      "role": "melee_infantry",
+      "is_military": true,
+      "is_siege": false,
+      "stats": {
+        "max_health": 120,
+        "damage": 12,
+        "speed": 4.5,
+        "attack_range": 1.8,
+        "attack_cooldown": 1.0,
+        "aggro_range": 8.0,
+        "vision_range": 16.0,
+        "splash_radius": 0.0,
+        "building_damage_multiplier": 1.0,
+        "is_ranged": false,
+        "projectile_speed": 18.0,
+        "projectile_arc_height": 1.5,
+        "projectile_homing": null
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 20,
+        "food": 60,
+        "gold": 0
+      },
+      "train_time": 5.0,
+      "population_cost": 1,
+      "worker_cost": 1,
+      "required_tier": 1,
+      "effective_tech_tier": 1,
+      "trained_at": [
+        "Barracks",
+        "Barracks_T2"
+      ],
+      "counter_modifiers": [],
+      "counters": [
+        "Worker",
+        "Archer"
+      ],
+      "weak_against": [
+        "Cavalry",
+        "Catapult"
+      ],
+      "aliases": [
+        "swordsman",
+        "sword",
+        "melee",
+        "infantry",
+        "footman"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Swordsman.asset",
+      "prefab_guid": "669cbed6f03d23a41b7808253fbae013",
+      "notes": "Tier 1 melee frontline infantry trained at Barracks or Barracks_T2. Conscripts 1 living Worker when queued (PopulationCost 1, WorkerCost 1)."
+    },
+    {
+      "id": "archer",
+      "name": "Archer",
+      "enum_type": 2,
+      "role": "ranged_infantry",
+      "is_military": true,
+      "is_siege": false,
+      "stats": {
+        "max_health": 80,
+        "damage": 15,
+        "speed": 4.0,
+        "attack_range": 9.0,
+        "attack_cooldown": 1.2,
+        "aggro_range": 11.0,
+        "vision_range": 20.0,
+        "splash_radius": 0.0,
+        "building_damage_multiplier": 1.0,
+        "is_ranged": true,
+        "projectile_speed": 22.0,
+        "projectile_arc_height": 1.2,
+        "projectile_homing": true
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 30,
+        "food": 50,
+        "gold": 0
+      },
+      "train_time": 5.0,
+      "population_cost": 1,
+      "worker_cost": 1,
+      "required_tier": 1,
+      "effective_tech_tier": 1,
+      "trained_at": [
+        "Barracks",
+        "Barracks_T2"
+      ],
+      "counter_modifiers": [],
+      "counters": [
+        "Spearman",
+        "Worker"
+      ],
+      "weak_against": [
+        "Cavalry",
+        "Catapult",
+        "Swordsman"
+      ],
+      "aliases": [
+        "archer",
+        "bowman",
+        "ranged",
+        "arrows",
+        "skirmisher"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Archer.asset",
+      "prefab_guid": "2aef92a5532c6594ea142bb3003a4421",
+      "notes": "Tier 1 ranged infantry trained at Barracks or Barracks_T2. Fires homing Arrow projectiles (speed 22, arcHeight 1.2, homeOntoMovingTarget=1). Conscripts 1 living Worker when queued."
+    },
+    {
+      "id": "spearman",
+      "name": "Spearman",
+      "enum_type": 3,
+      "role": "anti_cavalry_infantry",
+      "is_military": true,
+      "is_siege": false,
+      "stats": {
+        "max_health": 100,
+        "damage": 8,
+        "speed": 4.5,
+        "attack_range": 2.4,
+        "attack_cooldown": 1.1,
+        "aggro_range": 8.5,
+        "vision_range": 16.0,
+        "splash_radius": 0.0,
+        "building_damage_multiplier": 1.0,
+        "is_ranged": false,
+        "projectile_speed": 18.0,
+        "projectile_arc_height": 1.5,
+        "projectile_homing": null
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 40,
+        "food": 60,
+        "gold": 0
+      },
+      "train_time": 5.0,
+      "population_cost": 1,
+      "worker_cost": 1,
+      "required_tier": 1,
+      "effective_tech_tier": 2,
+      "trained_at": [
+        "Barracks_T2"
+      ],
+      "counter_modifiers": [
+        {
+          "target_unit": "Cavalry",
+          "target_type": 4,
+          "damage_multiplier": 3.0,
+          "effective_damage": 24
+        }
+      ],
+      "counters": [
+        "Cavalry"
+      ],
+      "weak_against": [
+        "Archer",
+        "Catapult"
+      ],
+      "aliases": [
+        "spearman",
+        "pikeman",
+        "anti-cavalry",
+        "anti cavalry",
+        "counter cavalry",
+        "halberdier",
+        "spear"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Spearman.asset",
+      "prefab_guid": "338459b583fdb3d4f8a106e7746751b2",
+      "notes": "Dedicated anti-cavalry unit dealing 3.0x bonus damage vs Cavalry (24 effective damage vs 8 base damage). Raw .asset RequiredTier is 1, but effective tech tier is 2 because it is only trained at Barracks_T2 (which requires Tier 2). Conscripts 1 Worker when queued."
+    },
+    {
+      "id": "cavalry",
+      "name": "Cavalry",
+      "enum_type": 4,
+      "role": "fast_cavalry",
+      "is_military": true,
+      "is_siege": false,
+      "stats": {
+        "max_health": 180,
+        "damage": 14,
+        "speed": 7.0,
+        "attack_range": 2.0,
+        "attack_cooldown": 1.0,
+        "aggro_range": 10.0,
+        "vision_range": 24.0,
+        "splash_radius": 0.0,
+        "building_damage_multiplier": 1.0,
+        "is_ranged": false,
+        "projectile_speed": 18.0,
+        "projectile_arc_height": 1.5,
+        "projectile_homing": null
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 40,
+        "food": 80,
+        "gold": 20
+      },
+      "train_time": 6.0,
+      "population_cost": 1,
+      "worker_cost": 1,
+      "required_tier": 1,
+      "effective_tech_tier": 2,
+      "trained_at": [
+        "Stables"
+      ],
+      "counter_modifiers": [],
+      "counters": [
+        "Archer",
+        "Catapult",
+        "Trebuchet",
+        "Worker"
+      ],
+      "weak_against": [
+        "Spearman"
+      ],
+      "aliases": [
+        "cavalry",
+        "cav",
+        "horse",
+        "knight",
+        "rider",
+        "mounted",
+        "scout"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Cavalry.asset",
+      "prefab_guid": "0efd18ae18576a64387ced7d76b19606",
+      "notes": "Fastest unit (speed 7.0) with high HP (180) and wide vision (24). Hard-countered by Spearman (3.0x damage). Raw .asset RequiredTier is 1, but effective tech tier is 2 because Stables requires Tier 2. Conscripts 1 Worker when queued."
+    },
+    {
+      "id": "catapult",
+      "name": "Catapult",
+      "enum_type": 5,
+      "role": "siege_splash",
+      "is_military": true,
+      "is_siege": true,
+      "stats": {
+        "max_health": 150,
+        "damage": 40,
+        "speed": 2.0,
+        "attack_range": 12.0,
+        "attack_cooldown": 2.5,
+        "aggro_range": 13.5,
+        "vision_range": 20.0,
+        "splash_radius": 3.2,
+        "building_damage_multiplier": 1.0,
+        "is_ranged": true,
+        "projectile_speed": 13.0,
+        "projectile_arc_height": 3.8,
+        "projectile_homing": false
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 100,
+        "food": 100,
+        "gold": 50
+      },
+      "train_time": 8.0,
+      "population_cost": 2,
+      "worker_cost": 2,
+      "required_tier": 1,
+      "effective_tech_tier": 2,
+      "trained_at": [
+        "Engineer"
+      ],
+      "counter_modifiers": [],
+      "counters": [
+        "Archer",
+        "Swordsman",
+        "Spearman"
+      ],
+      "weak_against": [
+        "Cavalry"
+      ],
+      "aliases": [
+        "catapult",
+        "siege",
+        "aoe",
+        "splash",
+        "artillery"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Catapult.asset",
+      "prefab_guid": "32bc5a7b4f48c5c41845a4e11f05c488",
+      "notes": "Tier 2 anti-army splash siege unit trained at Engineer (RequiredTier 2). Fires non-homing CatapultRock projectiles (speed 13, arcHeight 3.8, homeOntoMovingTarget=0) with 3.2 splash radius and linear edge falloff from 100% to 60%. Conscripts 2 living Workers when queued (PopulationCost 2, WorkerCost 2)."
+    },
+    {
+      "id": "trebuchet",
+      "name": "Trebuchet",
+      "enum_type": 6,
+      "role": "siege_base_destroyer",
+      "is_military": true,
+      "is_siege": true,
+      "stats": {
+        "max_health": 200,
+        "damage": 75,
+        "speed": 1.5,
+        "attack_range": 16.0,
+        "attack_cooldown": 3.5,
+        "aggro_range": 18.0,
+        "vision_range": 24.0,
+        "splash_radius": 1.5,
+        "building_damage_multiplier": 2.0,
+        "is_ranged": true,
+        "projectile_speed": 11.0,
+        "projectile_arc_height": 6.5,
+        "projectile_homing": false
+      },
+      "cost": {
+        "wood": 0,
+        "iron": 100,
+        "food": 150,
+        "gold": 100
+      },
+      "train_time": 12.0,
+      "population_cost": 4,
+      "worker_cost": 4,
+      "required_tier": 1,
+      "effective_tech_tier": 2,
+      "trained_at": [
+        "Engineer"
+      ],
+      "counter_modifiers": [],
+      "counters": [
+        "TownCenter_T1",
+        "TownCenter_T2",
+        "Barracks",
+        "Barracks_T2",
+        "Stables",
+        "Engineer",
+        "House",
+        "Farm"
+      ],
+      "weak_against": [
+        "Cavalry"
+      ],
+      "aliases": [
+        "trebuchet",
+        "treb",
+        "siege",
+        "building destroyer",
+        "artillery",
+        "long range siege"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Trebuchet.asset",
+      "prefab_guid": "fe4a80f387baa4440a8b228a1c1f2766",
+      "notes": "Longest-range siege unit (range 16.0, vision 24.0) specialized for destroying buildings with 2.0x BuildingDamageMultiplier (150 damage per shot vs buildings; 75 base damage). Authoritative Trebuchet.asset cost is Wood 0, Iron 100, Food 150, Gold 100. Fires non-homing TrebuchetStone projectiles (speed 11, arcHeight 6.5, splash 1.5, homeOntoMovingTarget=0). Conscripts 4 living Workers when queued (PopulationCost 4, WorkerCost 4)."
+    }
+  ]
+}

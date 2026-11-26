@@ -1,0 +1,432 @@
+{
+  "schema_version": "1.0",
+  "source": "UnityRTS/Assets/Data/*.asset, UnityRTS/Assets/Prefabs/*.prefab & C# Scripts",
+  "starting_economy": {
+    "wood": 200,
+    "iron": 100,
+    "food": 150,
+    "gold": 0,
+    "current_population": 0,
+    "max_population": 5,
+    "tech_tier": 1,
+    "starting_buildings": [
+      "TownCenter_T1"
+    ],
+    "starting_workers": 0,
+    "notes": "PlayerEconomy starts with 200 Wood, 100 Iron, 150 Food, 0 Gold, 0/5 Population, TechTier 1, 1 pre-constructed TownCenter_T1 (P0 at (-84, 1.5, -84), P1 at (84, 1.5, 84)), and 0 starting Workers."
+  },
+  "buildings": [
+    {
+      "id": "towncenter_t1",
+      "name": "TownCenter_T1",
+      "display_name": "Town Center (T1)",
+      "enum_type": 0,
+      "tier": 1,
+      "max_health": 2500,
+      "cost": {
+        "wood": 0,
+        "iron": 0,
+        "food": 0,
+        "gold": 0
+      },
+      "required_tier": 1,
+      "build_time": 0.0,
+      "upgrade_target": "TownCenter_T2",
+      "population_bonus": 0,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": false,
+      "trainable_units": [
+        "Worker"
+      ],
+      "vision_range": 30.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "town center",
+        "towncenter",
+        "tc",
+        "tc t1",
+        "town center t1",
+        "headquarters"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/TownCenter_T1.asset",
+      "prefab_guid": "e21651140acbd7d4fa928a15c5bd54e5",
+      "notes": "Starting primary base building (1 pre-built per player). Trains Workers without conscripting workers (RequiresWorkerToTrain=false). Resource drop-off point for Wood, Iron, and Gold. Losing all Town Centers triggers defeat. Upgrades to TownCenter_T2."
+    },
+    {
+      "id": "towncenter_t2",
+      "name": "TownCenter_T2",
+      "display_name": "Town Center (T2)",
+      "enum_type": 0,
+      "tier": 2,
+      "max_health": 3500,
+      "cost": {
+        "wood": 400,
+        "iron": 200,
+        "food": 0,
+        "gold": 150
+      },
+      "required_tier": 1,
+      "build_time": 10.0,
+      "upgrade_target": null,
+      "population_bonus": 0,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": false,
+      "trainable_units": [
+        "Worker"
+      ],
+      "vision_range": 36.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "town center t2",
+        "towncenter t2",
+        "tc t2",
+        "tc tier 2",
+        "town center tier 2",
+        "tier 2 upgrade"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/TownCenter_T2.asset",
+      "prefab_guid": "b43e838f0c947114c816f7ffb63992aa",
+      "notes": "Upgraded from TownCenter_T1 for 400 Wood, 200 Iron, 0 Food, 150 Gold over 10s nominal build time (with 4 builders; 1 builder takes 40s). Completing the upgrade raises MaxHealth to 3500, Vision to 36, and sets player TechTier to 2, unlocking Barracks_T2, Stables, and Engineer."
+    },
+    {
+      "id": "house",
+      "name": "House",
+      "display_name": "House",
+      "enum_type": 1,
+      "tier": 1,
+      "max_health": 400,
+      "cost": {
+        "wood": 50,
+        "iron": 20,
+        "food": 0,
+        "gold": 0
+      },
+      "required_tier": 1,
+      "build_time": 5.0,
+      "upgrade_target": null,
+      "population_bonus": 5,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": false,
+      "trainable_units": [],
+      "vision_range": 16.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "house",
+        "housing",
+        "population",
+        "pop cap",
+        "supply"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/House.asset",
+      "prefab_guid": "31f6c5a308817484b9d0040964054d82",
+      "notes": "Increases MaxPopulation by +5 upon completion (base cap is 5). If a completed House is destroyed, MaxPopulation decreases by 5."
+    },
+    {
+      "id": "farm",
+      "name": "Farm",
+      "display_name": "Farm",
+      "enum_type": 2,
+      "tier": 1,
+      "max_health": 500,
+      "cost": {
+        "wood": 100,
+        "iron": 50,
+        "food": 0,
+        "gold": 0
+      },
+      "required_tier": 1,
+      "build_time": 8.0,
+      "upgrade_target": null,
+      "population_bonus": 0,
+      "max_worker_slots": 4,
+      "max_production_queue": 10,
+      "requires_worker_to_train": false,
+      "trainable_units": [],
+      "vision_range": 14.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "farm",
+        "food production",
+        "agriculture",
+        "farmer"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Farm.asset",
+      "prefab_guid": "9832d931fa4ce764c95b5640e089f508",
+      "notes": "Walkable infinite Food structure with 4 worker slots. Produces 4.0 Food/s at full staff (1.0 Food/s per actively stationed farmer) deposited passively without Town Center drop-off trips."
+    },
+    {
+      "id": "barracks",
+      "name": "Barracks",
+      "display_name": "Barracks (T1)",
+      "enum_type": 3,
+      "tier": 1,
+      "max_health": 1200,
+      "cost": {
+        "wood": 200,
+        "iron": 100,
+        "food": 0,
+        "gold": 0
+      },
+      "required_tier": 1,
+      "build_time": 10.0,
+      "upgrade_target": "Barracks_T2",
+      "population_bonus": 0,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": true,
+      "trainable_units": [
+        "Swordsman",
+        "Archer"
+      ],
+      "vision_range": 20.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "barracks",
+        "barracks t1",
+        "infantry building",
+        "military building"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Barracks.asset",
+      "prefab_guid": "71f2fb2523ecf3b48912a00d8ef50476",
+      "notes": "Tier 1 infantry production building. Trains Swordsman and Archer (RequiresWorkerToTrain=true). Upgrades to Barracks_T2 once player reaches TechTier 2."
+    },
+    {
+      "id": "barracks_t2",
+      "name": "Barracks_T2",
+      "display_name": "Barracks (T2)",
+      "enum_type": 3,
+      "tier": 2,
+      "max_health": 1500,
+      "cost": {
+        "wood": 100,
+        "iron": 100,
+        "food": 0,
+        "gold": 50
+      },
+      "required_tier": 2,
+      "build_time": 10.0,
+      "upgrade_target": null,
+      "population_bonus": 0,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": true,
+      "trainable_units": [
+        "Swordsman",
+        "Archer",
+        "Spearman"
+      ],
+      "vision_range": 20.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "barracks t2",
+        "barracks tier 2",
+        "upgraded barracks",
+        "spearman building"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Barracks_T2.asset",
+      "prefab_guid": "3fde867bd398bb24a9f310ec65692180",
+      "notes": "Upgraded from Barracks once TechTier >= 2 for 100 Wood, 100 Iron, 0 Food, 50 Gold. Unlocks Spearman training (anti-cavalry 3.0x) in addition to Swordsman and Archer."
+    },
+    {
+      "id": "stables",
+      "name": "Stables",
+      "display_name": "Stables",
+      "enum_type": 4,
+      "tier": 1,
+      "max_health": 1400,
+      "cost": {
+        "wood": 250,
+        "iron": 150,
+        "food": 0,
+        "gold": 50
+      },
+      "required_tier": 2,
+      "build_time": 12.0,
+      "upgrade_target": null,
+      "population_bonus": 0,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": true,
+      "trainable_units": [
+        "Cavalry"
+      ],
+      "vision_range": 20.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "stables",
+        "stable",
+        "cavalry building",
+        "horse building"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Stables.asset",
+      "prefab_guid": "dd9fe04165a6cf945a0baa1be573054d",
+      "notes": "Tier 2 military building (RequiredTier=2) that trains Cavalry. Requires living Worker conscription (RequiresWorkerToTrain=true)."
+    },
+    {
+      "id": "engineer",
+      "name": "Engineer",
+      "display_name": "Engineer",
+      "enum_type": 5,
+      "tier": 1,
+      "max_health": 1400,
+      "cost": {
+        "wood": 300,
+        "iron": 200,
+        "food": 0,
+        "gold": 100
+      },
+      "required_tier": 2,
+      "build_time": 12.0,
+      "upgrade_target": null,
+      "population_bonus": 0,
+      "max_worker_slots": 0,
+      "max_production_queue": 10,
+      "requires_worker_to_train": true,
+      "trainable_units": [
+        "Catapult",
+        "Trebuchet"
+      ],
+      "vision_range": 20.0,
+      "unconstructed_vision_range": 10.0,
+      "aliases": [
+        "engineer",
+        "siege workshop",
+        "siege factory",
+        "catapult building",
+        "trebuchet building"
+      ],
+      "asset_path": "UnityRTS/Assets/Data/Engineer.asset",
+      "prefab_guid": "3368e3b6d1b0a9a489767adf85a94d3f",
+      "notes": "Tier 2 siege workshop (RequiredTier=2) that trains Catapult (2 Workers) and Trebuchet (4 Workers). Requires living Worker conscription."
+    }
+  ],
+  "upgrade_paths": [
+    {
+      "id": "towncenter_t2_upgrade",
+      "from_building": "TownCenter_T1",
+      "to_building": "TownCenter_T2",
+      "required_tier": 1,
+      "unlocks_tier": 2,
+      "cost": {
+        "wood": 400,
+        "iron": 200,
+        "food": 0,
+        "gold": 150
+      },
+      "build_time": 10.0,
+      "effects": [
+        "Increases Town Center MaxHealth from 2500 to 3500",
+        "Increases Town Center VisionRange from 30 to 36",
+        "Sets player TechTier to 2 on completion",
+        "Unlocks Barracks -> Barracks_T2 upgrade, Stables, and Engineer"
+      ],
+      "notes": "Upgrading pauses unit production at the Town Center until the upgrade finishes. Up to 4 builders contribute 0.25x speed each (10s at 4 builders, 40s at 1 builder)."
+    },
+    {
+      "id": "barracks_t2_upgrade",
+      "from_building": "Barracks",
+      "to_building": "Barracks_T2",
+      "required_tier": 2,
+      "unlocks_tier": 2,
+      "cost": {
+        "wood": 100,
+        "iron": 100,
+        "food": 0,
+        "gold": 50
+      },
+      "build_time": 10.0,
+      "effects": [
+        "Increases Barracks MaxHealth from 1200 to 1500",
+        "Unlocks training Spearman (3.0x vs Cavalry) in addition to Swordsman and Archer"
+      ],
+      "notes": "Requires player TechTier >= 2 (completed TownCenter_T2). Upgrading pauses production at that Barracks until finished."
+    }
+  ],
+  "tier_unlocks": {
+    "tier_1": {
+      "buildings": [
+        "TownCenter_T1",
+        "House",
+        "Farm",
+        "Barracks"
+      ],
+      "units": [
+        "Worker",
+        "Swordsman",
+        "Archer"
+      ]
+    },
+    "tier_2": {
+      "required_upgrade": "TownCenter_T1 -> TownCenter_T2 (400 Wood, 200 Iron, 150 Gold)",
+      "buildings": [
+        "TownCenter_T2",
+        "Barracks_T2",
+        "Stables",
+        "Engineer"
+      ],
+      "units": [
+        "Spearman",
+        "Cavalry",
+        "Catapult",
+        "Trebuchet"
+      ]
+    }
+  },
+  "resource_nodes": [
+    {
+      "id": "tree",
+      "name": "Tree",
+      "resource_type": "Wood",
+      "resource_type_enum": 0,
+      "max_worker_slots": 1,
+      "gather_rate_per_worker": 1.0,
+      "total_resources": 10,
+      "infinite": false,
+      "requires_dropoff": true,
+      "prefab_path": "UnityRTS/Assets/Prefabs/Tree.prefab",
+      "notes": "Provides 10 Wood at 1.0 Wood/s with 1 worker slot. On tree depletion, lumberjacks automatically retarget to the nearest reachable tree."
+    },
+    {
+      "id": "ironvein",
+      "name": "IronVein",
+      "resource_type": "Iron",
+      "resource_type_enum": 1,
+      "max_worker_slots": 4,
+      "gather_rate_per_worker": 1.5,
+      "total_resources": 300,
+      "infinite": false,
+      "requires_dropoff": true,
+      "prefab_path": "UnityRTS/Assets/Prefabs/IronVein.prefab",
+      "notes": "Provides 300 Iron at 1.5 Iron/s per worker (up to 4 workers). Workers carry up to 10 resources and return to Town Center. On vein depletion, Iron miners become idle."
+    },
+    {
+      "id": "goldvein",
+      "name": "GoldVein",
+      "resource_type": "Gold",
+      "resource_type_enum": 3,
+      "max_worker_slots": 4,
+      "gather_rate_per_worker": 1.5,
+      "total_resources": 300,
+      "infinite": false,
+      "requires_dropoff": true,
+      "prefab_path": "UnityRTS/Assets/Prefabs/GoldVein.prefab",
+      "notes": "Provides 300 Gold at 1.5 Gold/s per worker (up to 4 workers). Contested map nodes placed >= 88 units from Town Centers. Workers carry up to 10 resources and return to idle on depletion."
+    },
+    {
+      "id": "farm",
+      "name": "Farm",
+      "resource_type": "Food",
+      "resource_type_enum": 2,
+      "max_worker_slots": 4,
+      "gather_rate_per_worker": 1.0,
+      "total_resources": null,
+      "infinite": true,
+      "requires_dropoff": false,
+      "prefab_path": "UnityRTS/Assets/Prefabs/Buildings/Farm.prefab",
+      "notes": "Constructed building (100 Wood, 50 Iron, 500 HP, 8s build time) with 4 worker slots. Generates up to 4.0 Food/s at full staff (1.0 Food/s per active farmer) passively with no Town Center drop-off trip."
+    }
+  ]
+}
