@@ -1,0 +1,198 @@
+{
+  "MatchId": "match-eval-t1-tech-003",
+  "SnapshotSequence": 28,
+  "PlayerId": 0,
+  "MatchTime": 152.0,
+  "Wood": 460,
+  "Iron": 240,
+  "Food": 210,
+  "Gold": 180,
+  "CurrentPopulation": 8,
+  "MaxPopulation": 15,
+  "TechTier": 1,
+  "IdleWorkerCount": 1,
+  "BusyWorkerCount": 4,
+  "FriendlyUnits": [
+    {
+      "InstanceId": 1201,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Idle",
+      "Position": { "x": -78.0, "y": 0.0, "z": -80.0 }
+    },
+    {
+      "InstanceId": 1202,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -66.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 1203,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -63.0, "y": 0.0, "z": -82.0 }
+    },
+    {
+      "InstanceId": 1204,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -20.0, "y": 0.0, "z": -16.0 }
+    },
+    {
+      "InstanceId": 1205,
+      "Type": "Worker",
+      "OwnerPlayerId": 0,
+      "Health": 50,
+      "MaxHealth": 50,
+      "State": "Gathering",
+      "Position": { "x": -84.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 1206,
+      "Type": "Swordsman",
+      "OwnerPlayerId": 0,
+      "Health": 120,
+      "MaxHealth": 120,
+      "State": "Idle",
+      "Position": { "x": -60.0, "y": 0.0, "z": -60.0 }
+    },
+    {
+      "InstanceId": 1207,
+      "Type": "Swordsman",
+      "OwnerPlayerId": 0,
+      "Health": 120,
+      "MaxHealth": 120,
+      "State": "Idle",
+      "Position": { "x": -58.0, "y": 0.0, "z": -61.0 }
+    },
+    {
+      "InstanceId": 1208,
+      "Type": "Archer",
+      "OwnerPlayerId": 0,
+      "Health": 80,
+      "MaxHealth": 80,
+      "State": "Idle",
+      "Position": { "x": -62.0, "y": 0.0, "z": -62.0 }
+    }
+  ],
+  "FriendlyBuildings": [
+    {
+      "InstanceId": 2201,
+      "Type": "TownCenter",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 2500,
+      "MaxHealth": 2500,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -84.0, "y": 1.5, "z": -84.0 }
+    },
+    {
+      "InstanceId": 2202,
+      "Type": "House",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 400,
+      "MaxHealth": 400,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -92.0, "y": 0.0, "z": -80.0 }
+    },
+    {
+      "InstanceId": 2203,
+      "Type": "House",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 400,
+      "MaxHealth": 400,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -92.0, "y": 0.0, "z": -88.0 }
+    },
+    {
+      "InstanceId": 2204,
+      "Type": "Farm",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 500,
+      "MaxHealth": 500,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 1,
+      "MaxWorkerSlots": 4,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -84.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 2205,
+      "Type": "Barracks",
+      "Tier": 1,
+      "OwnerPlayerId": 0,
+      "IsConstructed": true,
+      "Health": 1200,
+      "MaxHealth": 1200,
+      "ProductionQueueCount": 0,
+      "IsUpgrading": false,
+      "CurrentlyTrainingUnit": null,
+      "OccupiedWorkerSlots": 0,
+      "MaxWorkerSlots": 0,
+      "ConstructionProgress": 1.0,
+      "UpgradeProgress": 0.0,
+      "Position": { "x": -74.0, "y": 0.0, "z": -76.0 }
+    }
+  ],
+  "VisibleEnemyUnits": [],
+  "VisibleEnemyBuildings": [],
+  "DiscoveredResources": [
+    {
+      "InstanceId": 3201,
+      "ResourceType": "Wood",
+      "Remaining": 10,
+      "Position": { "x": -66.0, "y": 0.0, "z": -74.0 }
+    },
+    {
+      "InstanceId": 3202,
+      "ResourceType": "Iron",
+      "Remaining": 240,
+      "Position": { "x": -63.0, "y": 0.0, "z": -82.0 }
+    },
+    {
+      "InstanceId": 3203,
+      "ResourceType": "Gold",
+      "Remaining": 260,
+      "Position": { "x": -20.0, "y": 0.0, "z": -16.0 }
+    }
+  ]
+}
