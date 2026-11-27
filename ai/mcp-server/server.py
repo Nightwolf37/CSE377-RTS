@@ -47,6 +47,38 @@ RerankCallback = Callable[[str, list[dict[str, Any]], int], list[dict[str, Any]]
 MAX_SAMPLE_UNIT_IDS_PER_TYPE = 10
 MAX_RAG_TOP_K = 20
 
+_CATEGORY_ALIASES: dict[str, str | None] = {
+    "": None,
+    "all": None,
+    "any": None,
+    "none": None,
+    "null": None,
+    "unit": "units",
+    "units": "units",
+    "building": "buildings",
+    "buildings": "buildings",
+    "tech": "technologies",
+    "technology": "technologies",
+    "technologies": "technologies",
+    "upgrade": "technologies",
+    "upgrades": "technologies",
+    "eco": "economy",
+    "economy": "economy",
+    "rule": "rules",
+    "rules": "rules",
+    "mechanic": "rules",
+    "mechanics": "rules",
+}
+
+
+def _normalize_rag_category(category: str | None) -> str | None:
+    if category is None:
+        return None
+    key = str(category).strip().lower()
+    if key in _CATEGORY_ALIASES:
+        return _CATEGORY_ALIASES[key]
+    return key
+
 
 def _ensure_rag_index(index_dir: Path) -> None:
     if not (index_dir / "knowledge.db").is_file():
@@ -424,20 +456,26 @@ def create_mcp_server(
         category: str | None = None,
         top_k: int = 5,
     ) -> dict[str, Any]:
-        if top_k <= 0:
+        try:
+            parsed_top_k = int(top_k)
+        except (TypeError, ValueError):
+            parsed_top_k = 5
+        norm_category = _normalize_rag_category(category)
+
+        if parsed_top_k <= 0:
             return {
                 "query": query,
-                "category": category,
+                "category": norm_category,
                 "result_count": 0,
                 "reranked": False,
                 "results": [],
             }
 
-        clamped_k = min(int(top_k), MAX_RAG_TOP_K)
+        clamped_k = min(parsed_top_k, MAX_RAG_TOP_K)
         fetch_k = min(MAX_RAG_TOP_K, clamped_k * 2) if rerank_callback is not None else clamped_k
         chunks = search_knowledge(
             query=query,
-            category=category,
+            category=norm_category,
             top_k=fetch_k,
             index_dir=resolved_index_dir,
         )
@@ -451,7 +489,7 @@ def create_mcp_server(
 
         return {
             "query": query,
-            "category": category,
+            "category": norm_category,
             "result_count": len(chunks),
             "reranked": reranked,
             "results": chunks,

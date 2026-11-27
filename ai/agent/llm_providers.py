@@ -422,8 +422,11 @@ class OllamaLlmClient:
     ) -> LlmTurnOutput:
         ollama_msgs: list[dict[str, Any]] = []
         for msg in messages:
-            entry: dict[str, Any] = {"role": msg["role"], "content": str(msg.get("content", ""))}
-            if msg["role"] == "assistant" and msg.get("tool_calls"):
+            role = msg["role"]
+            entry: dict[str, Any] = {"role": role, "content": str(msg.get("content", ""))}
+            if role == "tool" and msg.get("name"):
+                entry["tool_name"] = str(msg["name"])
+            if role == "assistant" and msg.get("tool_calls"):
                 entry["tool_calls"] = [
                     {"function": {"name": tc["name"], "arguments": tc["arguments"]}}
                     for tc in msg["tool_calls"]
@@ -434,6 +437,7 @@ class OllamaLlmClient:
             "model": self.model,
             "messages": ollama_msgs,
             "stream": False,
+            "options": {"temperature": 0.1},
         }
         if tools:
             payload["tools"] = [
