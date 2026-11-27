@@ -53,6 +53,8 @@ namespace RTS.AI
         }
 
         [Header("Bridge Configuration")]
+        [Tooltip("Toggle off to disable the localhost Unity AI bridge server when running without the Python AI backend.")]
+        [SerializeField] private bool enableBridge = true;
         [SerializeField] private int port = DefaultPort;
         [SerializeField] private int mainThreadTimeoutMs = 5000;
         [SerializeField] private int maxPendingPlans = 16;
@@ -161,7 +163,10 @@ namespace RTS.AI
 
         private void OnEnable()
         {
-            StartServer();
+            if (enableBridge)
+            {
+                StartServer();
+            }
         }
 
         private void Update()
