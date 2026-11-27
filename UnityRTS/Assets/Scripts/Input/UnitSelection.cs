@@ -277,6 +277,7 @@ namespace RTS.Input
             if (BlockedRect.Contains(inverted)) return true;
             var netSession = RTS.Networking.RtsNetworkSession.Instance;
             if (netSession != null && netSession.GetOverlayRect().Contains(inverted)) return true;
+            if (RTS.AI.AiCommanderPanel.IsScreenPointOverPanel(screenPos)) return true;
             return false;
         }
 

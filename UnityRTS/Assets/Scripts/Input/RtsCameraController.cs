@@ -135,6 +135,8 @@ namespace RTS.Input
 
         private void HandleKeyboardMovement(float dt)
         {
+            if (RTS.AI.AiCommanderPanel.IsChatInputFocused) return;
+
             var kb = Keyboard.current;
             if (kb == null) return;
 
@@ -163,7 +165,7 @@ namespace RTS.Input
         private void HandleRotation(float dt)
         {
             var kb = Keyboard.current;
-            if (kb != null)
+            if (kb != null && !RTS.AI.AiCommanderPanel.IsChatInputFocused)
             {
                 if (kb.qKey.isPressed) targetYaw -= keyRotateSpeed * dt;
                 if (kb.eKey.isPressed) targetYaw += keyRotateSpeed * dt;
@@ -216,6 +218,7 @@ namespace RTS.Input
 
         private bool IsPointerBlocked(Vector2 screenPos)
         {
+            if (RTS.AI.AiCommanderPanel.IsScreenPointOverPanel(screenPos)) return true;
             if (BlockedRect.width <= 0f || BlockedRect.height <= 0f) return false;
             return BlockedRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y));
         }

@@ -6,6 +6,7 @@ using Fusion.Editor;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using RTS.AI;
 using RTS.Data;
 using RTS.Networking;
 
@@ -261,6 +262,7 @@ namespace RTS.EditorTools
             if (!active.IsValid() || active.path != GameScenePath) return;
 
             EnsureSessionInOpenScene(catalog);
+            EnsureAiCommanderInOpenScene();
             EditorSceneManager.MarkSceneDirty(active);
         }
 
@@ -270,6 +272,7 @@ namespace RTS.EditorTools
             if (active.IsValid() && active.path == GameScenePath)
             {
                 EnsureSessionInOpenScene(catalog);
+                EnsureAiCommanderInOpenScene();
                 EditorSceneManager.SaveScene(active);
                 return;
             }
@@ -279,6 +282,7 @@ namespace RTS.EditorTools
 
             var scene = EditorSceneManager.OpenScene(GameScenePath, OpenSceneMode.Single);
             EnsureSessionInOpenScene(catalog);
+            EnsureAiCommanderInOpenScene();
             EditorSceneManager.SaveScene(scene);
         }
 
@@ -295,6 +299,33 @@ namespace RTS.EditorTools
             so.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(session);
             return session;
+        }
+
+        /// <summary>
+        /// Ensures UnityAiBridgeServer and AiCommanderPanel exist in the open scene (with inspector toggles
+        /// so the game still runs cleanly even when the Python AI backend is offline).
+        /// </summary>
+        public static GameObject EnsureAiCommanderInOpenScene()
+        {
+            var panel = Object.FindFirstObjectByType<AiCommanderPanel>();
+            var bridge = Object.FindFirstObjectByType<UnityAiBridgeServer>();
+
+            GameObject host = panel != null
+                ? panel.gameObject
+                : (bridge != null ? bridge.gameObject : new GameObject("AiCommanderSystem"));
+
+            if (bridge == null)
+            {
+                bridge = host.AddComponent<UnityAiBridgeServer>();
+            }
+            if (panel == null)
+            {
+                panel = host.AddComponent<AiCommanderPanel>();
+            }
+
+            EditorUtility.SetDirty(bridge);
+            EditorUtility.SetDirty(panel);
+            return host;
         }
 
         private static void EnsureFolder(string path)

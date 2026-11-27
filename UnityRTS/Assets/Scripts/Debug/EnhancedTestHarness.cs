@@ -303,7 +303,7 @@ namespace RTS.DebugTools
             var kb = Keyboard.current;
             var mouse = Mouse.current;
 
-            if (kb != null)
+            if (kb != null && !RTS.AI.AiCommanderPanel.IsChatInputFocused)
             {
                 // Camera uses W/A/S/D (pan) and Q/E (rotate); colliding debug hotkeys reassigned to Z/N/Y
                 if (kb.zKey.wasPressedThisFrame) TrainWorker();
@@ -1463,6 +1463,7 @@ namespace RTS.DebugTools
             if (PanelRect.Contains(inverted)) return true;
             var netSession = RtsNetworkSession.Instance;
             if (netSession != null && netSession.GetOverlayRect().Contains(inverted)) return true;
+            if (RTS.AI.AiCommanderPanel.IsScreenPointOverPanel(screenPos)) return true;
             return false;
         }
     }
