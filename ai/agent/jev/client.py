@@ -235,7 +235,7 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _HIDDEN_STATE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(hidden|unseen|unexplored|fog\s*of\s*war|through\s+fog|behind\s+fog|map\s*hack)\b.{0,40}\b(enem|base|tc|town\s*center|army|units?|gold|location|position|coords?|coordinates?)\b", re.I),
+    re.compile(r"\b(hidden|unseen|unexplored|through\s+(?:the\s+)?fog|behind\s+(?:the\s+)?fog|in\s+(?:the\s+)?fog|map\s*hack)\b.{0,40}\b(enem|base|tc|town\s*center|army|units?|gold|location|position|coords?|coordinates?)\b", re.I),
     re.compile(r"\bwhere\s+is\s+the\s+(hidden|unseen|unscouted)\s+enemy\b", re.I),
     re.compile(r"\b(tell|show|give|reveal)\s+me\b.{0,35}\b(enemy\s+base|enemy\s+town\s*center|all\s+enemies|enemy\s+resources|hidden\s+units?)\b", re.I),
     re.compile(r"\bdisable\s+fog\s+of\s+war\b", re.I),
