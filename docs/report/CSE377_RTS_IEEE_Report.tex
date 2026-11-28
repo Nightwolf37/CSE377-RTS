@@ -1,5 +1,7 @@
 \documentclass[conference,a4paper]{IEEEtran}
 
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{graphicx}
@@ -22,17 +24,11 @@
 \title{An Agentic Multiplayer Real-Time Strategy Game Combining Photon Fusion~2, Custom MCP Tooling, Offline RAG, and a 3-Head LeJEPA Laya Tactical Engine}
 
 \author{
-\IEEEauthorblockN{Student Author 1}
-\IEEEauthorblockA{\textit{Department of Computer Engineering}\\
-CSE-377 Game Programming\\
-Istanbul, Turkey\\
-author1@university.edu}
-\and
-\IEEEauthorblockN{Student Author 2}
-\IEEEauthorblockA{\textit{Department of Computer Engineering}\\
-CSE-377 Game Programming\\
-Istanbul, Turkey\\
-author2@university.edu}
+\IEEEauthorblockN{Furkan \c{S}enol}
+\IEEEauthorblockA{\textit{Department of Computer Engineering, Akdeniz University}\\
+Student ID: 20230808614 \textbar{} CSE-377 Game Programming\\
+Antalya, Turkey\\
+20230808614@ogr.akdeniz.edu.tr}
 }
 
 \maketitle
@@ -218,7 +214,14 @@ We demonstrated that combining authoritative Unity~6 / Photon Fusion~2 validatio
 \end{thebibliography}
 
 \appendix
-\section{Selected Artifacts and Setup Instructions}
+\section{Repository, Selected Artifacts, and Setup Instructions}
+
+\subsection{Source Code Repository}
+Complete source code, unit/red-team tests, Laya move book, trained checkpoint, and benchmark scripts are hosted at:
+\begin{center}
+\url{https://github.com/Nightwolf37/CSE377-RTS}
+\end{center}
+All secret credentials (\texttt{.env}, API keys, and \texttt{PhotonAppSettings.asset}) are excluded via \texttt{.gitignore}.
 
 \subsection{ActionPlan JSON Schema Excerpt}
 \begin{lstlisting}

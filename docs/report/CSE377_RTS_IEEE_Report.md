@@ -1,8 +1,11 @@
 # An Agentic Multiplayer Real-Time Strategy Game Combining Photon Fusion 2, Custom MCP Tooling, Offline RAG, and a 3-Head LeJEPA Laya Tactical Engine
 
-> **Format Companion:** Markdown version of [CSE377_RTS_IEEE_Report.tex](CSE377_RTS_IEEE_Report.tex) structured strictly to CSE-377 Section 16 (IEEE A4 conference template). Replace author placeholders with your team's names, student IDs, and emails before exporting to PDF.
+> **Format Companion:** Markdown version of [CSE377_RTS_IEEE_Report.tex](CSE377_RTS_IEEE_Report.tex) structured strictly to CSE-377 Section 16 (IEEE A4 conference template).
 
-**Authors:** Student Author 1 (`author1@university.edu`), Student Author 2 (`author2@university.edu`) — Department of Computer Engineering, CSE-377 Game Programming
+**Author:** Furkan Şenol (Student ID: `20230808614`)  
+**Affiliation:** Department of Computer Engineering, Akdeniz University, Antalya, Turkey  
+**Email:** `20230808614@ogr.akdeniz.edu.tr`  
+**Repository:** https://github.com/Nightwolf37/CSE377-RTS
 
 ---
 
@@ -141,6 +144,7 @@ Combining deterministic Unity/Photon validation, a 6-tool MCP server, offline SQ
 
 ## Appendix
 
+- **Source Code Repository:** https://github.com/Nightwolf37/CSE377-RTS *(all API keys, `.env`, and `PhotonAppSettings.asset` excluded via `.gitignore`)*
 - **Schema:** [action_plan.schema.json](../../ai/agent/schemas/action_plan.schema.json)
 - **Benchmark Prompts & Raw Results:** [prompts.jsonl](../../evaluation/prompts.jsonl), [results.csv](../../evaluation/results.csv), [security-tests.md](../../evaluation/security-tests.md)
 - **Setup & Demo Guide:** [setup.md](../setup.md), [demo-cheatsheet.md](../demo-cheatsheet.md)

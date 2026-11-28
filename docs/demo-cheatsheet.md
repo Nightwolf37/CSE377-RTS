@@ -97,7 +97,7 @@
 
 ---
 
-## Oral Defense Quick Reference (Both Team Members Must Know)
+## Oral Defense Quick Reference (Key Architecture Points)
 
 1. **Networking Authority Model:** Photon Fusion 2 **Host Mode**. Host (Player 0) owns authoritative simulation (`PlayerEconomy`, `BuildingController`, `UnitController`, `NetworkMatchController`). Client (Player 1) sends RPC requests via `RtsCommandRouter`; Host validates resources/ownership/pop and syncs state back via `[Networked]` properties. AI-approved plans go through the **exact same `RtsCommandRouter`**.
 2. **At Least 3 MCP Tools (`ai/mcp-server/server.py`):**
