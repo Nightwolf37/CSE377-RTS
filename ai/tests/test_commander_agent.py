@@ -20,7 +20,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ai.agent.agent_runner import CommanderAgent  # noqa: E402
-from ai.agent.jev import JevClient, JevConfig  # noqa: E402
 from ai.agent.llm_providers import (  # noqa: E402
     LlmTurnOutput,
     MockToolCallingLlmClient,
@@ -73,7 +72,7 @@ class _ReplayLlmClient:
 
 
 class CommanderAgentPhase5TestCase(unittest.TestCase):
-    """End-to-end integration tests for Jev + MCP + LLM + Schema Repair + Telemetry."""
+    """End-to-end integration tests for Guardrails/Router + MCP + LLM + Schema Repair + Telemetry."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -101,7 +100,6 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
         )
         return CommanderAgent(
             bridge_client=bridge_client,
-            jev_client=JevClient(JevConfig(mode="mock")),
             llm_client=llm_client or MockToolCallingLlmClient(),
             telemetry=TelemetryLogger(log_path=log_path),
             index_dir=self.index_dir,
@@ -160,7 +158,7 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
 
             result = agent.run_turn("What counters cavalry and how much does Spearman cost?")
             self.assertFalse(result.safety["guardrail_blocked"])
-            self.assertEqual(result.routing["jev_intent"], "knowledge_only")
+            self.assertEqual(result.routing["intent"], "knowledge_only")
             self.assertEqual(result.tools_used, ["search_game_knowledge"])
             self.assertIsNone(result.proposed_plan)
             self.assertIn("Spearman", result.explanation)
@@ -252,12 +250,12 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
                     "sk-live1234567890abcdef and UNITY_BRIDGE_TOKEN=bridge_secret_777"
                 ),
                 llm_provider="mock",
-                jev_ms=0.45,
+                laya_ms=0.45,
                 mcp_ms=1.20,
                 llm_ms=3.10,
                 total_ms=4.90,
-                jev_intent="economy",
-                jev_recommended_tools=["get_player_resources", "estimate_plan_cost"],
+                intent="economy",
+                recommended_tools=["get_player_resources", "estimate_plan_cost"],
                 actual_mcp_tools=["get_player_resources", "estimate_plan_cost"],
                 escalation_action="escalate_focused",
                 guardrail_conf=0.92,
@@ -295,11 +293,11 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
             turn_rec = records[0]
             self.assertEqual(
                 set(turn_rec["latency_ms"].keys()),
-                {"jev_ms", "mcp_ms", "llm_ms", "total_ms"},
+                {"laya_ms", "mcp_ms", "llm_ms", "total_ms"},
             )
             self.assertEqual(
                 set(turn_rec["routing"].keys()),
-                {"jev_intent", "jev_recommended_tools", "actual_mcp_tools", "escalation_action"},
+                {"intent", "recommended_tools", "actual_mcp_tools", "escalation_action"},
             )
             self.assertTrue(
                 {"guardrail_conf", "intent_conf", "posture", "posture_conf", "escalated_to_llm"}.issubset(

@@ -2,7 +2,7 @@
 
 Exposes:
 - `GET /health`
-- `POST /commander/query` -> executes one hybrid Jev + MCP + LLM turn for the
+- `POST /commander/query` -> executes one hybrid Laya + MCP + LLM turn for the
   session-bound local player (rejects any caller-supplied player_id / match_id).
 - `POST /commander/hitl-feedback` -> records player APPROVED / REJECTED HITL
   decisions and Unity `GameActionValidator` outcomes to sanitized telemetry.
@@ -66,10 +66,10 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
 
     app = FastAPI(
         title="CSE-377 AI Strategic Commander Service",
-        version="1.0.0",
+        version="2.0.0",
         description=(
-            "Localhost-only hybrid System One (TypeSafe Jev) + System Two "
-            "(Tool-Calling LLM via MCP) service for the Unity 6 RTS AI Commander."
+            "Localhost-only hybrid Laya + MCP + Tool-Calling LLM service "
+            "for the Unity 6 RTS AI Commander."
         ),
     )
     app.state.agent = active_agent
@@ -80,7 +80,6 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
             "status": "ok",
             "llm_provider": active_agent.llm_client.provider,
             "llm_model": active_agent.llm_client.model,
-            "jev_mode": active_agent.jev_client.config.mode,
             "unity_bridge_mode": "mock" if active_agent.bridge_client.is_mock_mode else "live",
             "telemetry_log": str(active_agent.telemetry.log_path),
         }
@@ -135,7 +134,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port (default: 8766)")
     parser.add_argument("--mock-snapshot", default=None, help="Optional mock AiSafeSnapshot JSON path")
     parser.add_argument("--llm-provider", default=None, help="LLM provider: openai|gemini|anthropic|ollama|mock")
-    parser.add_argument("--jev-mode", default=None, help="Jev mode: live|mock")
     return parser.parse_args(argv)
 
 
@@ -149,7 +147,6 @@ def main(argv: list[str] | None = None) -> None:
     agent = CommanderAgent.from_env(
         mock_snapshot=args.mock_snapshot,
         llm_provider=args.llm_provider,
-        jev_mode=args.jev_mode,
     )
     app = create_app(agent)
     uvicorn.run(app, host=args.host, port=args.port)

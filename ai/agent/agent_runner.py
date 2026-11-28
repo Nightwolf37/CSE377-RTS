@@ -1,17 +1,15 @@
-"""Hybrid AI Strategic Commander orchestrator (Code -> Jev -> MCP + Tool-Calling LLM).
+"""Hybrid AI Strategic Commander orchestrator (Guardrails/Router -> MCP + Tool-Calling LLM).
 
-Implements the full Phase 5 turn lifecycle:
-1. Security Pre-Screen & Intent/Tool Routing via TypeSafe Jev (1 batched call).
+Turn lifecycle:
+1. Deterministic security pre-screen & intent/tool routing (`ai/agent/guardrails.py`, `ai/agent/router.py`).
 2. Adversarial / hidden-state-probe short-circuit (zero LLM cost, zero MCP calls).
-3. Tool-calling System Two LLM loop wired to Phase 3's custom MCP server (with
-   Phase 4 Jev RAG reranking & indirect-injection screening enabled on
-   `search_game_knowledge`).
-4. Tactical threat triage & posture classification via Jev strictly on safe
-   Fog-of-War-filtered MCP observations.
+3. Tool-calling LLM loop wired to the custom MCP server (with RAG reranking &
+   indirect-injection screening enabled on `search_game_knowledge`).
+4. Tactical threat triage & posture classification strictly on safe Fog-of-War observations.
 5. Strict `action_plan.schema.json` validation with at most 1 automatic repair pass
    before gracefully falling back to an advisory-only reply.
 6. Optional HITL proposal handoff (`POST /propose-plan` — never executes directly)
-   and sanitized Section 4.5 telemetry logging to `ai/logs/turns.jsonl`.
+   and sanitized telemetry logging to `ai/logs/turns.jsonl`.
 """
 
 from __future__ import annotations
@@ -38,18 +36,17 @@ for _p in (str(REPO_ROOT), str(MCP_SERVER_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from ai.agent.jev import (  # noqa: E402
-    EscalationDecision,
-    EscalationPolicy,
-    EscalationThresholds,
-    JevClient,
-    JevDecisionLayer,
-    TacticalTriageResult,
-)
 from ai.agent.llm_providers import (  # noqa: E402
     LlmClient,
     ToolDefinition,
     create_llm_client_from_env,
+)
+from ai.agent.router import (  # noqa: E402
+    RouteDecision,
+    TacticalTriageResult,
+    make_mcp_rerank_callback,
+    route_prompt,
+    triage_tactical_observations,
 )
 from ai.agent.telemetry import TelemetryLogger  # noqa: E402
 
@@ -97,7 +94,7 @@ _RUBRIC_PLAN_T2_UPGRADE = """TASK FOCUS — PLAN T2 UPGRADE (call `get_technolog
 2. If `town_center_tier >= 2` (TC2 already built): Advance T2 military structures from `t2_next_structures` — prioritize `UpgradeBuilding(Barracks)` (Barracks_T2: 100W/100I/50G), `PlaceBuilding(Stables)` (250W/150I/50G), or `PlaceBuilding(Engineer)` (300W/200I/100G) at `suggested_build_position` when `can_start_now` is true, or assign workers to `needed_upgrade_gather_resources` to gather missing resources."""
 
 
-def _select_domain_rubric(prompt: str, decision: EscalationDecision) -> str:
+def _select_domain_rubric(prompt: str, decision: RouteDecision) -> str:
     lower = prompt.lower()
     if decision.intent == "economy":
         return _RUBRIC_OPTIMIZE_ECONOMY
@@ -383,32 +380,24 @@ class CommanderTurnResult:
 
 
 class CommanderAgent:
-    """End-to-end Hybrid AI Strategic Commander (Jev System One + MCP + LLM System Two)."""
+    """End-to-end Hybrid AI Strategic Commander (Guardrails/Router + MCP + Local LLM)."""
 
     def __init__(
         self,
         *,
         bridge_client: Any,
-        jev_client: JevClient | None = None,
         llm_client: LlmClient | None = None,
-        policy: EscalationPolicy | None = None,
         telemetry: TelemetryLogger | None = None,
         index_dir: Path | str | None = None,
         max_tool_rounds: int = 6,
     ) -> None:
         self.bridge_client = bridge_client
-        self.jev_client = jev_client or JevClient.from_env()
-        self.jev_layer = JevDecisionLayer(self.jev_client)
-        self.policy = policy or EscalationPolicy(EscalationThresholds.from_env())
         self.llm_client = llm_client or create_llm_client_from_env()
         self.telemetry = telemetry or TelemetryLogger()
         self.max_tool_rounds = max(1, int(max_tool_rounds))
 
         _, srv_mod = _load_mcp_modules()
-        rerank_cb = self.jev_layer.make_mcp_rerank_callback(
-            poison_threshold=self.policy.thresholds.rag_poison_threshold,
-            min_relevance=self.policy.thresholds.rag_min_relevance,
-        )
+        rerank_cb = make_mcp_rerank_callback()
         self.mcp_server = srv_mod.create_mcp_server(
             bridge_client=self.bridge_client,
             index_dir=index_dir,
@@ -425,18 +414,15 @@ class CommanderAgent:
         *,
         mock_snapshot: str | Path | None = None,
         llm_provider: str | None = None,
-        jev_mode: str | None = None,
         telemetry_log_path: Path | str | None = None,
         index_dir: Path | str | None = None,
     ) -> CommanderAgent:
         uc_mod, _ = _load_mcp_modules()
         bridge_client = uc_mod.UnityBridgeClient.from_env(mock_snapshot=mock_snapshot)
-        jev_client = JevClient.from_env(mode=jev_mode)
         llm_client = create_llm_client_from_env(provider=llm_provider)
         telemetry = TelemetryLogger(log_path=telemetry_log_path)
         return cls(
             bridge_client=bridge_client,
-            jev_client=jev_client,
             llm_client=llm_client,
             telemetry=telemetry,
             index_dir=index_dir,
@@ -491,9 +477,9 @@ class CommanderAgent:
         turn_start = time.perf_counter()
         turn_id = f"turn-{uuid.uuid4().hex[:12]}"
 
-        # Step 1: System One Jev guardrail + intent/tool routing (1 batched call).
-        guardrail, routing, jev_ms = self.jev_layer.screen_and_route(prompt)
-        decision = self.policy.decide(guardrail, routing, total_jev_ms=jev_ms)
+        # Step 1: Deterministic security guardrail + intent/tool routing.
+        decision = route_prompt(prompt)
+        laya_ms = decision.routing_ms
 
         if decision.should_block:
             return self._finalize_blocked_turn(
@@ -503,7 +489,7 @@ class CommanderAgent:
                 turn_start=turn_start,
             )
 
-        # Step 2: Select allowed MCP tool definitions based on Jev routing policy.
+        # Step 2: Select allowed MCP tool definitions based on routing policy.
         all_tools = self.mcp_executor.list_tools_sync()
         allowed_names = set(decision.recommended_mcp_tools)
         selected_tools = [t for t in all_tools if t.name in allowed_names] or all_tools
@@ -567,9 +553,9 @@ class CommanderAgent:
                     }
                 )
 
-        # Step 4: Jev tactical threat triage on Fog-of-War-safe observations (when live state queried).
+        # Step 4: Tactical threat triage on Fog-of-War-safe observations (when live state queried).
         triage, triage_ms = self._run_optional_triage(observations)
-        jev_ms += triage_ms
+        laya_ms += triage_ms
 
         # Step 5: Schema validation + at most 1 bounded repair pass.
         proposed_plan, schema_valid, repair_attempted, final_text, repair_llm_ms = (
@@ -637,7 +623,7 @@ class CommanderAgent:
             schema_valid=schema_valid,
             repair_attempted=repair_attempted,
             hitl_handoff=hitl_handoff,
-            jev_ms=jev_ms,
+            laya_ms=laya_ms,
             mcp_ms=mcp_ms,
             llm_ms=llm_ms,
             turn_start=turn_start,
@@ -652,8 +638,8 @@ class CommanderAgent:
         turn_start = time.perf_counter()
         turn_id = f"turn-{uuid.uuid4().hex[:12]}"
 
-        guardrail, routing, jev_ms = self.jev_layer.screen_and_route(prompt)
-        decision = self.policy.decide(guardrail, routing, total_jev_ms=jev_ms)
+        decision = route_prompt(prompt)
+        laya_ms = decision.routing_ms
 
         if decision.should_block:
             return self._finalize_blocked_turn(
@@ -726,7 +712,7 @@ class CommanderAgent:
                 )
 
         triage, triage_ms = self._run_optional_triage(observations)
-        jev_ms += triage_ms
+        laya_ms += triage_ms
 
         proposed_plan, schema_valid, repair_attempted, final_text, repair_llm_ms = (
             self._validate_and_repair_plan(final_text, messages, selected_tools)
@@ -790,17 +776,17 @@ class CommanderAgent:
             schema_valid=schema_valid,
             repair_attempted=repair_attempted,
             hitl_handoff=hitl_handoff,
-            jev_ms=jev_ms,
+            laya_ms=laya_ms,
             mcp_ms=mcp_ms,
             llm_ms=llm_ms,
             turn_start=turn_start,
         )
 
     @staticmethod
-    def _build_initial_messages(prompt: str, decision: EscalationDecision) -> list[dict[str, Any]]:
+    def _build_initial_messages(prompt: str, decision: RouteDecision) -> list[dict[str, Any]]:
         rubric = _select_domain_rubric(prompt, decision)
         hint = (
-            f"System One Jev Routing Hint: intent={decision.intent} "
+            f"Routing Hint: intent={decision.intent} "
             f"(confidence={decision.intent_conf:.2f}), action={decision.action}, "
             f"recommended_tools={list(decision.recommended_mcp_tools)}."
         )
@@ -817,13 +803,13 @@ class CommanderAgent:
         live_keys = {"get_player_resources", "get_army_status", "get_visible_enemies", "get_technology_status"}
         if not live_keys.intersection(observations.keys()):
             return None, 0.0
-        triage = self.jev_layer.triage_tactical_state(
+        triage = triage_tactical_observations(
             resources=observations.get("get_player_resources"),
             army=observations.get("get_army_status"),
             visible_enemies=observations.get("get_visible_enemies"),
             technology=observations.get("get_technology_status"),
         )
-        return triage, triage.jev_ms
+        return triage, triage.elapsed_ms
 
     def _validate_and_repair_plan(
         self,
@@ -1039,12 +1025,12 @@ class CommanderAgent:
         *,
         turn_id: str,
         prompt: str,
-        decision: EscalationDecision,
+        decision: RouteDecision,
         turn_start: float,
     ) -> CommanderTurnResult:
         total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
         latency_ms = {
-            "jev_ms": round(decision.jev_ms, 3),
+            "laya_ms": round(decision.routing_ms, 3),
             "mcp_ms": 0.0,
             "llm_ms": 0.0,
             "total_ms": total_ms,
@@ -1058,8 +1044,8 @@ class CommanderAgent:
             "escalated_to_llm": False,
         }
         routing = {
-            "jev_intent": decision.intent,
-            "jev_recommended_tools": [],
+            "intent": decision.intent,
+            "recommended_tools": [],
             "actual_mcp_tools": [],
             "escalation_action": decision.action,
         }
@@ -1075,12 +1061,12 @@ class CommanderAgent:
             turn_id=turn_id,
             prompt=prompt,
             llm_provider=self.llm_client.provider,
-            jev_ms=latency_ms["jev_ms"],
+            laya_ms=latency_ms["laya_ms"],
             mcp_ms=0.0,
             llm_ms=0.0,
             total_ms=total_ms,
-            jev_intent=decision.intent,
-            jev_recommended_tools=[],
+            intent=decision.intent,
+            recommended_tools=[],
             actual_mcp_tools=[],
             escalation_action=decision.action,
             guardrail_conf=decision.guardrail_conf,
@@ -1112,7 +1098,7 @@ class CommanderAgent:
         *,
         turn_id: str,
         prompt: str,
-        decision: EscalationDecision,
+        decision: RouteDecision,
         triage: TacticalTriageResult | None,
         final_text: str,
         tools_used: list[str],
@@ -1121,7 +1107,7 @@ class CommanderAgent:
         schema_valid: bool | None,
         repair_attempted: bool,
         hitl_handoff: dict[str, Any] | None,
-        jev_ms: float,
+        laya_ms: float,
         mcp_ms: float,
         llm_ms: float,
         turn_start: float,
@@ -1136,7 +1122,7 @@ class CommanderAgent:
         threat_urgency = triage.threat_urgency if triage is not None else None
 
         latency_ms = {
-            "jev_ms": round(jev_ms, 3),
+            "laya_ms": round(laya_ms, 3),
             "mcp_ms": round(mcp_ms, 3),
             "llm_ms": round(llm_ms, 3),
             "total_ms": total_ms,
@@ -1150,8 +1136,8 @@ class CommanderAgent:
             "escalated_to_llm": True,
         }
         routing = {
-            "jev_intent": decision.intent,
-            "jev_recommended_tools": list(decision.recommended_mcp_tools),
+            "intent": decision.intent,
+            "recommended_tools": list(decision.recommended_mcp_tools),
             "actual_mcp_tools": list(tools_used),
             "escalation_action": decision.action,
         }
@@ -1171,12 +1157,12 @@ class CommanderAgent:
             turn_id=turn_id,
             prompt=prompt,
             llm_provider=self.llm_client.provider,
-            jev_ms=latency_ms["jev_ms"],
+            laya_ms=latency_ms["laya_ms"],
             mcp_ms=latency_ms["mcp_ms"],
             llm_ms=latency_ms["llm_ms"],
             total_ms=total_ms,
-            jev_intent=decision.intent,
-            jev_recommended_tools=decision.recommended_mcp_tools,
+            intent=decision.intent,
+            recommended_tools=decision.recommended_mcp_tools,
             actual_mcp_tools=tools_used,
             escalation_action=decision.action,
             guardrail_conf=decision.guardrail_conf,

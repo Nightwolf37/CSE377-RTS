@@ -406,7 +406,7 @@ class McpServerPhase3TestCase(unittest.TestCase):
         self.assertFalse(spoof_est["is_valid"])
         self.assertIn("PlayerId", spoof_est["failure_reason"])
 
-    def test_search_game_knowledge_and_jev_rerank_slot(self) -> None:
+    def test_search_game_knowledge_and_rerank_slot(self) -> None:
         server = self._make_mock_server(FIXTURES_DIR / "early_game_fog.json")
 
         res = _extract_tool_json(
@@ -422,16 +422,16 @@ class McpServerPhase3TestCase(unittest.TestCase):
         names = [item["entity_name"] for item in res["results"]]
         self.assertIn("Spearman", names)
 
-        # Verify Phase 4 Jev rerank callback integration slot.
-        def mock_jev_reranker(query: str, chunks: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
+        # Verify rerank callback integration slot.
+        def mock_reranker(query: str, chunks: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
             reordered = list(reversed(chunks[:top_k]))
             for item in reordered:
-                item["jev_rerank_score"] = 0.99
+                item["rerank_score"] = 0.99
             return reordered
 
         reranked_server = self._make_mock_server(
             FIXTURES_DIR / "early_game_fog.json",
-            rerank_callback=mock_jev_reranker,
+            rerank_callback=mock_reranker,
         )
         reranked = _extract_tool_json(
             asyncio.run(
@@ -443,7 +443,7 @@ class McpServerPhase3TestCase(unittest.TestCase):
         )
         self.assertTrue(reranked["reranked"])
         self.assertEqual(reranked["result_count"], 2)
-        self.assertEqual(reranked["results"][0]["jev_rerank_score"], 0.99)
+        self.assertEqual(reranked["results"][0]["rerank_score"], 0.99)
 
     def test_live_loopback_http_bridge_and_security_guards(self) -> None:
         fixture = json.loads((FIXTURES_DIR / "early_game_fog.json").read_text(encoding="utf-8"))

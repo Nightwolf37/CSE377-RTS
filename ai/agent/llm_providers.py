@@ -512,7 +512,7 @@ class MockToolCallingLlmClient:
     """Deterministic multi-turn tool-calling LLM for offline CI & CSE-377 evaluation.
 
     Exercises the full MCP tool-calling contract:
-    - Round 1: calls the minimal Jev-allowed MCP inspection/RAG tools.
+    - Round 1: calls the minimal router-allowed MCP inspection/RAG tools.
     - Round 2: constructs candidate RTS actions from real MCP tool observations and
       calls `estimate_plan_cost(actions)` before finalizing.
     - Round 3: emits concise strategic reasoning + schema-valid `ActionPlan` JSON

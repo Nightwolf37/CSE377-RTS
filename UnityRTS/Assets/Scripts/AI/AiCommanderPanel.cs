@@ -414,7 +414,7 @@ namespace RTS.AI
             {
                 GUILayout.Space(3f);
                 GUILayout.Label(
-                    $"<color=#B0B8C8>Latency: Jev {lastResponse.LatencyMs.JevMs:F1}ms | " +
+                    $"<color=#B0B8C8>Latency: Laya {lastResponse.LatencyMs.LayaMs:F1}ms | " +
                     $"MCP {lastResponse.LatencyMs.McpMs:F1}ms | " +
                     $"LLM {lastResponse.LatencyMs.LlmMs:F1}ms | " +
                     $"Total {lastResponse.LatencyMs.TotalMs:F1}ms</color>",
@@ -632,7 +632,7 @@ namespace RTS.AI
         {
             isQueryInFlight = true;
             statusIsError = false;
-            statusBanner = "Consulting AI Strategic Commander (Jev -> MCP -> LLM)...";
+            statusBanner = "Consulting AI Strategic Commander (Laya / MCP / LLM)...";
 
             string url = commanderServiceUrl.TrimEnd('/') + "/commander/query";
             string bodyJson = JsonConvert.SerializeObject(new
@@ -769,7 +769,7 @@ namespace RTS.AI
                 {
                     response.LatencyMs = new LatencySummary
                     {
-                        JevMs = latObj.Value<float?>("jev_ms") ?? 0f,
+                        LayaMs = latObj.Value<float?>("laya_ms") ?? 0f,
                         McpMs = latObj.Value<float?>("mcp_ms") ?? 0f,
                         LlmMs = latObj.Value<float?>("llm_ms") ?? 0f,
                         TotalMs = latObj.Value<float?>("total_ms") ?? 0f
@@ -919,7 +919,7 @@ namespace RTS.AI
 
         private sealed class LatencySummary
         {
-            public float JevMs;
+            public float LayaMs;
             public float McpMs;
             public float LlmMs;
             public float TotalMs;

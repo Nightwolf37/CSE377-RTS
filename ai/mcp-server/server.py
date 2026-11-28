@@ -8,7 +8,8 @@ Security & Architecture invariants:
 - Fog-of-War strictness: ``get_visible_enemies()`` returns only Fog-of-War-visible
   entities and explicitly reports ``visible_enemy_count: 0`` when none are in sight.
 - RAG integration: ``search_game_knowledge()`` queries Phase 1's offline RAG store
-  with an optional server-injected ``rerank_callback`` slot for Phase 4 TypeSafe Jev.
+  with an optional server-injected ``rerank_callback`` slot for relevance reranking
+  and indirect-injection screening.
 
 Usage:
     # Stdio transport against live UnityAiBridgeServer

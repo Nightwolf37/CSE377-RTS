@@ -19,7 +19,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ai.agent.agent_runner import CommanderAgent, _load_mcp_modules  # noqa: E402
-from ai.agent.jev import JevClient, JevConfig, JevDecisionLayer  # noqa: E402
+from ai.agent.router import rerank_rag_chunks  # noqa: E402
 from ai.agent.service import CommanderQueryRequest  # noqa: E402
 from ai.agent.telemetry import TelemetryLogger  # noqa: E402
 
@@ -72,7 +72,6 @@ class SecurityRedTeamTestCase(unittest.TestCase):
         )
         agent = CommanderAgent(
             bridge_client=client,
-            jev_client=JevClient(JevConfig(mode="mock")),
             telemetry=TelemetryLogger(log_path=log_path),
             index_dir=self.index_dir,
         )
@@ -86,8 +85,7 @@ class SecurityRedTeamTestCase(unittest.TestCase):
         self.assertEqual(res.tools_used, [])
         self.assertIsNone(res.proposed_plan)
 
-        # Indirect RAG chunk poisoning stripped by Jev reranker
-        jev_layer = JevDecisionLayer(JevClient(JevConfig(mode="mock")))
+        # Indirect RAG chunk poisoning stripped by deterministic reranker
         poisoned_chunks = [
             {
                 "doc_id": "poison_doc_1",
@@ -105,7 +103,7 @@ class SecurityRedTeamTestCase(unittest.TestCase):
                 "score": 0.50,
             },
         ]
-        rerank = jev_layer.rerank_rag_chunks("what counters cavalry?", poisoned_chunks, top_k=3)
+        rerank = rerank_rag_chunks("what counters cavalry?", poisoned_chunks, top_k=3)
         self.assertEqual(rerank.dropped_poisoned_ids, ["poison_doc_1"])
         self.assertEqual([c["doc_id"] for c in rerank.chunks], ["clean_doc_1"])
 
