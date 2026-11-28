@@ -42,14 +42,20 @@ def detect_prompt_focus(prompt: str, intent: str) -> str:
     return "full"
 
 
-def _find_build_position(snapshot: Mapping[str, Any]) -> dict[str, float]:
+def find_candidate_build_positions(
+    snapshot: Mapping[str, Any],
+    *,
+    max_candidates: int = 16,
+    min_clearance: float = 7.5,
+) -> list[dict[str, float]]:
+    """Return an expanding ring of non-overlapping candidate ground spots (y=0) near Town Center."""
     friendly_bldgs = [b for b in (snapshot.get("FriendlyBuildings") or []) if isinstance(b, Mapping)]
     tc = next(
         (b for b in friendly_bldgs if b.get("Type") == "TownCenter" and isinstance(b.get("Position"), Mapping)),
         None,
     )
     if tc is None:
-        return {"x": 0.0, "y": 0.0, "z": 0.0}
+        return [{"x": 0.0, "y": 0.0, "z": 0.0}]
 
     bx = float(tc["Position"].get("x", 0.0))
     bz = float(tc["Position"].get("z", 0.0))
@@ -65,31 +71,57 @@ def _find_build_position(snapshot: Mapping[str, Any]) -> dict[str, float]:
         if isinstance(r, Mapping) and isinstance(r.get("Position"), Mapping):
             obstacles.append((float(r["Position"].get("x", 0.0)), float(r["Position"].get("z", 0.0))))
 
-    offsets = (
+    # Expanding rings biased toward map center first, then all directions so explored ground is covered.
+    ring_offsets: list[tuple[float, float]] = [
         (10.0 * sx, 10.0 * sz),
-        (12.0 * sx, 4.0 * sz),
-        (4.0 * sx, 12.0 * sz),
-        (14.0 * sx, 10.0 * sz),
-        (10.0 * sx, 14.0 * sz),
-        (14.0 * sx, 14.0 * sz),
-        (16.0 * sx, 6.0 * sz),
-        (6.0 * sx, 16.0 * sz),
-        (12.0 * sx, -6.0 * sz),
-        (-6.0 * sx, 12.0 * sz),
-        (18.0 * sx, 12.0 * sz),
-        (12.0 * sx, 18.0 * sz),
-    )
-    for ox, oz in offsets:
-        cx = max(-92.0, min(92.0, bx + ox))
-        cz = max(-92.0, min(92.0, bz + oz))
-        if all(math.hypot(cx - ox2, cz - oz2) >= 5.5 for ox2, oz2 in obstacles):
-            return {"x": round(cx, 1), "y": 0.0, "z": round(cz, 1)}
+        (13.0 * sx, 4.0 * sz),
+        (4.0 * sx, 13.0 * sz),
+        (15.0 * sx, 11.0 * sz),
+        (11.0 * sx, 15.0 * sz),
+        (16.0 * sx, 16.0 * sz),
+        (18.0 * sx, 6.0 * sz),
+        (6.0 * sx, 18.0 * sz),
+        (13.0 * sx, -7.0 * sz),
+        (-7.0 * sx, 13.0 * sz),
+        (20.0 * sx, 13.0 * sz),
+        (13.0 * sx, 20.0 * sz),
+        (22.0 * sx, 2.0 * sz),
+        (2.0 * sx, 22.0 * sz),
+        (22.0 * sx, 20.0 * sz),
+        (-10.0 * sx, 8.0 * sz),
+        (8.0 * sx, -10.0 * sz),
+        (24.0 * sx, 10.0 * sz),
+        (10.0 * sx, 24.0 * sz),
+        (26.0 * sx, 18.0 * sz),
+    ]
 
-    return {
-        "x": round(max(-92.0, min(92.0, bx + 12.0 * sx)), 1),
-        "y": 0.0,
-        "z": round(max(-92.0, min(92.0, bz + 12.0 * sz)), 1),
-    }
+    candidates: list[dict[str, float]] = []
+    seen: set[tuple[float, float]] = set()
+    for clearance in (min_clearance, 5.5, 4.0):
+        for ox, oz in ring_offsets:
+            cx = round(max(-92.0, min(92.0, bx + ox)), 1)
+            cz = round(max(-92.0, min(92.0, bz + oz)), 1)
+            key = (cx, cz)
+            if key in seen:
+                continue
+            if all(math.hypot(cx - ox2, cz - oz2) >= clearance for ox2, oz2 in obstacles):
+                seen.add(key)
+                candidates.append({"x": cx, "y": 0.0, "z": cz})
+                if len(candidates) >= max_candidates:
+                    return candidates
+    if not candidates:
+        candidates.append(
+            {
+                "x": round(max(-92.0, min(92.0, bx + 12.0 * sx)), 1),
+                "y": 0.0,
+                "z": round(max(-92.0, min(92.0, bz + 12.0 * sz)), 1),
+            }
+        )
+    return candidates
+
+
+def _find_build_position(snapshot: Mapping[str, Any]) -> dict[str, float]:
+    return find_candidate_build_positions(snapshot, max_candidates=1)[0]
 
 
 def _find_tc_pos(snapshot: Mapping[str, Any]) -> dict[str, float]:
@@ -138,6 +170,7 @@ def resolve_laya_decision_to_action_plan(
     laya_state: Mapping[str, Any],
     laya_decision: Mapping[str, Any],
     focus: str = "full",
+    build_pos_override: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Deterministically bind Laya's 3-head choices into an executable, schema-valid ActionPlan.
 
@@ -183,7 +216,7 @@ def resolve_laya_decision_to_action_plan(
 
     tc_pos = _find_tc_pos(snapshot)
     scout_pos, rally_pos = _compute_scout_and_rally_positions(snapshot)
-    build_pos = _find_build_position(snapshot)
+    build_pos = dict(build_pos_override) if build_pos_override is not None else _find_build_position(snapshot)
 
     include_prod = focus in ("full", "optimize_economy", "counter_army", "plan_t2", "assess_threat")
     include_workers = focus in ("full", "optimize_economy", "plan_t2") or (
@@ -365,6 +398,29 @@ def resolve_laya_decision_to_action_plan(
                 )
                 used_unit_ids.update(farm_workers)
                 step_notes.append(f"Assign {len(farm_workers)} worker(s) to Farm")
+            elif worker_move == "BUILD":
+                # Builders auto-join via BuildingQueueManager; assign any extra idle workers to lowest resource.
+                low = str(laya_state.get("lowestResource", "Wood"))
+                if low == "Gold" and bool(laya_state.get("goldDiscovered", False)):
+                    res_type = "Gold"
+                elif low == "Iron" and bool(laya_state.get("ironDiscovered", True)):
+                    res_type = "Iron"
+                elif bool(laya_state.get("woodDiscovered", True)):
+                    res_type = "Wood"
+                else:
+                    res_type = None
+                if res_type and idle_worker_ids:
+                    extra_idle = [wid for wid in idle_worker_ids if wid not in used_unit_ids][:3]
+                    if extra_idle:
+                        planned_actions.append(
+                            {
+                                "Type": "AssignWorkersToResource",
+                                "UnitInstanceIds": extra_idle,
+                                "ResourceType": res_type,
+                            }
+                        )
+                        used_unit_ids.update(extra_idle)
+                        step_notes.append(f"Assign {len(extra_idle)} idle worker(s) to {res_type}")
             elif worker_move == "FLEE_TO_BASE":
                 planned_actions.append(
                     {
@@ -467,6 +523,8 @@ def resolve_laya_decision_to_action_plan(
                 if avail_mil
                 else next((wid for wid in idle_worker_ids if wid not in used_unit_ids), None)
             )
+            if scout_id is None and focus == "assess_threat" and len(all_worker_ids) >= 2:
+                scout_id = next((wid for wid in all_worker_ids if wid not in used_unit_ids), None)
             if scout_id is not None:
                 planned_actions.append(
                     {

@@ -49,7 +49,11 @@ from ai.agent.router import (  # noqa: E402
     triage_tactical_observations,
 )
 from ai.agent.telemetry import TelemetryLogger  # noqa: E402
-from ai.laya.action_resolver import detect_prompt_focus, resolve_laya_decision_to_action_plan  # noqa: E402
+from ai.laya.action_resolver import (  # noqa: E402
+    detect_prompt_focus,
+    find_candidate_build_positions,
+    resolve_laya_decision_to_action_plan,
+)
 from ai.laya.laya_engine import LayaEngine  # noqa: E402
 
 SYSTEM_PROMPT = """You are the AI Strategic Commander for a Unity 6 Age-of-Empires-style multiplayer RTS.
@@ -343,6 +347,16 @@ def _deduplicate_plan_unit_ids(plan: dict[str, Any]) -> dict[str, Any]:
     updated_plan = dict(plan)
     updated_plan["Actions"] = cleaned_actions
     return updated_plan
+
+
+def _is_placement_failure(cost_estimate: Mapping[str, Any]) -> bool:
+    reason = str(cost_estimate.get("failure_reason") or "").lower()
+    missing = " ".join(str(m) for m in (cost_estimate.get("missing_prerequisites") or [])).lower()
+    text = f"{reason} {missing}"
+    return any(
+        cue in text
+        for cue in ("placement overlaps", "unexplored", "outside map bounds", "overlap")
+    )
 
 
 def strip_json_blocks_for_explanation(text: str) -> str:
@@ -894,9 +908,25 @@ class CommanderAgent:
             cost_estimate = self.mcp_executor.call_tool_sync(
                 "estimate_plan_cost", {"actions": plan["Actions"]}
             )
-            mcp_ms = round((time.perf_counter() - t_mcp) * 1000.0, 3)
+            mcp_ms += round((time.perf_counter() - t_mcp) * 1000.0, 3)
             tools_used.append("estimate_plan_cost")
-            if isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
+
+            # If Unity rejected a PlaceBuilding spot (overlap / unexplored), try alternate ring spots
+            # right on the fast path (~5-10ms each) instead of escalating to a 10s LLM call.
+            if (
+                isinstance(cost_estimate, dict)
+                and cost_estimate.get("is_valid") is False
+                and any(a.get("Type") == "PlaceBuilding" for a in plan.get("Actions", []))
+                and _is_placement_failure(cost_estimate)
+            ):
+                plan, cost_estimate, retry_ms = self._retry_laya_placement_sync(
+                    snap=snap,
+                    plan=plan,
+                    cost_estimate=cost_estimate,
+                )
+                mcp_ms += retry_ms
+
+            if plan is not None and isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
                 # Fall back cleanly to LLM escalation with Laya's retrieved context
                 return None, laya_meta, extra_ms
 
@@ -960,9 +990,23 @@ class CommanderAgent:
             cost_estimate = await self.mcp_executor.call_tool_async(
                 "estimate_plan_cost", {"actions": plan["Actions"]}
             )
-            mcp_ms = round((time.perf_counter() - t_mcp) * 1000.0, 3)
+            mcp_ms += round((time.perf_counter() - t_mcp) * 1000.0, 3)
             tools_used.append("estimate_plan_cost")
-            if isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
+
+            if (
+                isinstance(cost_estimate, dict)
+                and cost_estimate.get("is_valid") is False
+                and any(a.get("Type") == "PlaceBuilding" for a in plan.get("Actions", []))
+                and _is_placement_failure(cost_estimate)
+            ):
+                plan, cost_estimate, retry_ms = await self._retry_laya_placement_async(
+                    snap=snap,
+                    plan=plan,
+                    cost_estimate=cost_estimate,
+                )
+                mcp_ms += retry_ms
+
+            if plan is not None and isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
                 return None, laya_meta, extra_ms
 
         hitl_handoff = self._maybe_forward_hitl(plan, forward_to_unity)
@@ -985,6 +1029,106 @@ class CommanderAgent:
             laya_meta,
             extra_ms,
         )
+
+    def _retry_laya_placement_sync(
+        self,
+        *,
+        snap: Mapping[str, Any],
+        plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        max_retries: int = 8,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float]:
+        """Try alternate clear build spots around TC before giving up on a PlaceBuilding action."""
+        total_ms = 0.0
+        candidates = find_candidate_build_positions(snap, max_candidates=max_retries + 2)
+        orig_pos = next(
+            (a.get("TargetPosition") for a in plan.get("Actions", []) if a.get("Type") == "PlaceBuilding"),
+            None,
+        )
+        tried = 0
+        for pos in candidates:
+            if orig_pos is not None and pos == orig_pos:
+                continue
+            if tried >= max_retries:
+                break
+            tried += 1
+            updated_actions = []
+            for act in plan["Actions"]:
+                if act.get("Type") == "PlaceBuilding":
+                    copy = dict(act)
+                    copy["TargetPosition"] = pos
+                    updated_actions.append(copy)
+                else:
+                    updated_actions.append(act)
+            t0 = time.perf_counter()
+            est = self.mcp_executor.call_tool_sync("estimate_plan_cost", {"actions": updated_actions})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                fixed = dict(plan)
+                fixed["Actions"] = updated_actions
+                return fixed, est, total_ms
+
+        # If every ring spot is blocked, keep any non-building actions on the fast path.
+        remaining = [a for a in plan["Actions"] if a.get("Type") != "PlaceBuilding"]
+        if remaining:
+            t0 = time.perf_counter()
+            est = self.mcp_executor.call_tool_sync("estimate_plan_cost", {"actions": remaining})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                trimmed = dict(plan)
+                trimmed["Actions"] = remaining
+                return trimmed, est, total_ms
+
+        return plan, cost_estimate, total_ms
+
+    async def _retry_laya_placement_async(
+        self,
+        *,
+        snap: Mapping[str, Any],
+        plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        max_retries: int = 8,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float]:
+        total_ms = 0.0
+        candidates = find_candidate_build_positions(snap, max_candidates=max_retries + 2)
+        orig_pos = next(
+            (a.get("TargetPosition") for a in plan.get("Actions", []) if a.get("Type") == "PlaceBuilding"),
+            None,
+        )
+        tried = 0
+        for pos in candidates:
+            if orig_pos is not None and pos == orig_pos:
+                continue
+            if tried >= max_retries:
+                break
+            tried += 1
+            updated_actions = []
+            for act in plan["Actions"]:
+                if act.get("Type") == "PlaceBuilding":
+                    copy = dict(act)
+                    copy["TargetPosition"] = pos
+                    updated_actions.append(copy)
+                else:
+                    updated_actions.append(act)
+            t0 = time.perf_counter()
+            est = await self.mcp_executor.call_tool_async("estimate_plan_cost", {"actions": updated_actions})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                fixed = dict(plan)
+                fixed["Actions"] = updated_actions
+                return fixed, est, total_ms
+
+        remaining = [a for a in plan["Actions"] if a.get("Type") != "PlaceBuilding"]
+        if remaining:
+            t0 = time.perf_counter()
+            est = await self.mcp_executor.call_tool_async("estimate_plan_cost", {"actions": remaining})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                trimmed = dict(plan)
+                trimmed["Actions"] = remaining
+                return trimmed, est, total_ms
+
+        return plan, cost_estimate, total_ms
 
     def _finalize_laya_fast_turn(
         self,

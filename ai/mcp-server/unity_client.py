@@ -74,6 +74,30 @@ def load_session_file(session_file: str | Path | None = None) -> dict[str, Any] 
     return None
 
 
+def find_session_file_for_port(port: int) -> Path | None:
+    """Find a local UnityAiBridgeServer session file matching a loopback TCP port (MPPM multi-instance)."""
+    if not isinstance(port, int) or port < 1024 or port > 65535:
+        return None
+    dirs: list[Path] = []
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        dirs.append(Path(local_app_data) / "CSE377-RTS")
+    dirs.append(Path(tempfile.gettempdir()) / "CSE377-RTS")
+
+    for base in dirs:
+        for fname in (f"unity_bridge_session_{port}.json", "unity_bridge_session.json"):
+            candidate = base / fname
+            if not candidate.is_file():
+                continue
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and int(data.get("port", 0)) == port and data.get("token"):
+                return candidate
+    return None
+
+
 def validate_loopback_url(url: str) -> str:
     """Ensure the Unity bridge URL targets loopback only so bearer tokens never leave localhost."""
     if not isinstance(url, str) or not url.strip():

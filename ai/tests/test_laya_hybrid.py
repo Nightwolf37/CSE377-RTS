@@ -162,6 +162,72 @@ class LayaHybridCommanderTestCase(unittest.TestCase):
         self.assertIn("/commander/advise-async", routes)
         self.assertIn("/commander/advise-async/{job_id}", routes)
 
+    def test_laya_fastpath_retries_alternate_build_position_on_placement_overlap(self) -> None:
+        # Clean pop-capped early state (no unfinished building) -> Laya proposes BUILD_HOUSE
+        pop_capped = json.loads((FIXTURES_DIR / "early_game_fog.json").read_text(encoding="utf-8"))
+        pop_capped["CurrentPopulation"] = 5
+        pop_capped["MaxPopulation"] = 5
+        pop_capped["FriendlyBuildings"] = [
+            b for b in pop_capped["FriendlyBuildings"] if b.get("IsConstructed", False)
+        ]
+        pop_capped_path = self.tmp_dir / "pop_capped_overlap.json"
+        pop_capped_path.write_text(json.dumps(pop_capped), encoding="utf-8")
+
+        spy_llm = _CountingLlm()
+        agent, _ = self._make_hybrid_agent(pop_capped_path, llm_client=spy_llm)
+
+        # Reject the first 2 PlaceBuilding coordinates with overlap, accept the 3rd!
+        orig_call = agent.mcp_executor.call_tool_sync
+        est_calls = {"count": 0}
+
+        def flaky_placement_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            if name == "estimate_plan_cost":
+                est_calls["count"] += 1
+                if est_calls["count"] <= 2:
+                    return {
+                        "is_valid": False,
+                        "failure_reason": "Action 0: placement overlaps an existing building, resource node, or planned building",
+                        "missing_prerequisites": ["Action 0: placement overlaps an existing building"],
+                    }
+            return orig_call(name, args)
+
+        agent.mcp_executor.call_tool_sync = flaky_placement_call  # type: ignore[method-assign]
+        res = agent.run_turn("Analyze my resources, population, and idle workers to optimize my economy.")
+
+        self.assertEqual(spy_llm.calls, 0, msg="Should resolve clear build spot on Laya fast path without escalating to LLM")
+        self.assertEqual(res.routing["escalation_action"], "laya_fastpath")
+        self.assertGreaterEqual(est_calls["count"], 3)
+        self.assertIsNotNone(res.proposed_plan)
+        assert res.proposed_plan is not None
+        self.assertTrue(any(a.get("Type") == "PlaceBuilding" for a in res.proposed_plan["Actions"]))
+        self.assertIsNotNone(res.cost_estimate)
+        self.assertTrue(res.cost_estimate["is_valid"])
+
+    def test_find_session_file_for_mppm_secondary_port(self) -> None:
+        uc_mod, _ = _load_mcp_modules()
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            sess_dir = Path(td) / "CSE377-RTS"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            p1_port = 54321
+            p1_file = sess_dir / f"unity_bridge_session_{p1_port}.json"
+            p1_file.write_text(
+                json.dumps({"url": f"http://127.0.0.1:{p1_port}", "port": p1_port, "token": "tok_p1_secret"}),
+                encoding="utf-8",
+            )
+            old_local = os.environ.get("LOCALAPPDATA")
+            os.environ["LOCALAPPDATA"] = td
+            try:
+                found = uc_mod.find_session_file_for_port(p1_port)
+                self.assertEqual(found, p1_file)
+                self.assertIsNone(uc_mod.find_session_file_for_port(59999))
+            finally:
+                if old_local is None:
+                    os.environ.pop("LOCALAPPDATA", None)
+                else:
+                    os.environ["LOCALAPPDATA"] = old_local
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -226,7 +226,7 @@ class LayaEngine:
         head_confs = [heads_out[h]["confidence"] for h in HEADS]
         overall_conf = round(sum(head_confs) / len(head_confs), 3)
         min_conf = min(head_confs)
-        should_escalate = is_unfamiliar or (min_conf < self.confidence_threshold)
+        should_escalate = is_unfamiliar or (overall_conf < self.confidence_threshold)
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return {

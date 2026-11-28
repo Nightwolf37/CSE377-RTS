@@ -149,25 +149,28 @@ def _find_suggested_build_position(snap: dict[str, Any]) -> dict[str, float] | N
 
     offsets = (
         (10.0 * sx, 10.0 * sz),
-        (12.0 * sx, 4.0 * sz),
-        (4.0 * sx, 12.0 * sz),
-        (14.0 * sx, 10.0 * sz),
-        (10.0 * sx, 14.0 * sz),
-        (14.0 * sx, 14.0 * sz),
-        (16.0 * sx, 6.0 * sz),
-        (6.0 * sx, 16.0 * sz),
-        (12.0 * sx, -6.0 * sz),
-        (-6.0 * sx, 12.0 * sz),
-        (18.0 * sx, 12.0 * sz),
-        (12.0 * sx, 18.0 * sz),
+        (13.0 * sx, 4.0 * sz),
+        (4.0 * sx, 13.0 * sz),
+        (15.0 * sx, 11.0 * sz),
+        (11.0 * sx, 15.0 * sz),
+        (16.0 * sx, 16.0 * sz),
+        (18.0 * sx, 6.0 * sz),
+        (6.0 * sx, 18.0 * sz),
+        (13.0 * sx, -7.0 * sz),
+        (-7.0 * sx, 13.0 * sz),
+        (20.0 * sx, 13.0 * sz),
+        (13.0 * sx, 20.0 * sz),
+        (22.0 * sx, 2.0 * sz),
+        (2.0 * sx, 22.0 * sz),
     )
-    for dx, dz in offsets:
-        cx = round(max(-108.0, min(108.0, bx + dx)), 1)
-        cz = round(max(-108.0, min(108.0, bz + dz)), 1)
-        if all((cx - ox) ** 2 + (cz - oz) ** 2 >= 6.5 ** 2 for ox, oz in obstacles):
-            return {"x": cx, "y": 0.0, "z": cz}
+    for clearance in (7.5, 6.0):
+        for dx, dz in offsets:
+            cx = round(max(-92.0, min(92.0, bx + dx)), 1)
+            cz = round(max(-92.0, min(92.0, bz + dz)), 1)
+            if all((cx - ox) ** 2 + (cz - oz) ** 2 >= clearance ** 2 for ox, oz in obstacles):
+                return {"x": cx, "y": 0.0, "z": cz}
 
-    return {"x": round(max(-108.0, min(108.0, bx + 12.0 * sx)), 1), "y": 0.0, "z": round(max(-108.0, min(108.0, bz + 12.0 * sz)), 1)}
+    return {"x": round(max(-92.0, min(92.0, bx + 12.0 * sx)), 1), "y": 0.0, "z": round(max(-92.0, min(92.0, bz + 12.0 * sz)), 1)}
 
 
 def _summarize_resources(snap: dict[str, Any]) -> dict[str, Any]:

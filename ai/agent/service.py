@@ -3,6 +3,7 @@
 Exposes:
 - `GET /health`
 - `POST /commander/query` -> hybrid Laya fast path (~5 ms) + RAG-augmented LLM escalation
+  (runs in FastAPI's worker threadpool so slow LLM calls never block concurrent turns/clients)
 - `POST /commander/hitl-feedback` -> records player APPROVED / REJECTED HITL outcomes
 - `POST /commander/advise-async` -> non-blocking background LLM strategic advisor job
 - `GET /commander/advise-async/{job_id}` -> poll background advisor commentary
@@ -10,9 +11,12 @@ Exposes:
 - `POST /laya/decide` -> direct 3-head masked kNN decision (live snapshot or explicit state)
 - `POST /laya/teach` -> instant zero-retrain live teaching persisted to `taught.jsonl`
 
-Usage:
-    python ai/agent/service.py
-    python ai/agent/service.py --mock-snapshot ai/mcp-server/fixtures/mid_game_cavalry_threat.json
+MPPM Multi-Instance Support (Host P0 + Client P1 on one machine):
+- Unity clients may send `X-Unity-Bridge-Port: <local_loopback_port>`.
+- The server NEVER accepts caller-supplied tokens, `player_id`, or `match_id`; it only
+  routes to a local loopback bridge whose cryptographic session file already exists in
+  `%LOCALAPPDATA%/CSE377-RTS/unity_bridge_session[_<port>].json`, preserving strict
+  per-player Fog-of-War isolation for both Host P0 and Client P1 concurrently.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi import FastAPI, Header, HTTPException  # noqa: E402
 from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
 from ai.agent.agent_runner import CommanderAgent, _load_mcp_modules  # noqa: E402
@@ -94,10 +98,58 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
     active_agent = agent or CommanderAgent.from_env()
     async_jobs: dict[str, dict[str, Any]] = {}
     jobs_lock = threading.Lock()
+    port_agents: dict[int, CommanderAgent] = {}
+    port_agents_lock = threading.Lock()
+
+    def _resolve_agent_for_port(bridge_port_header: str | None) -> CommanderAgent:
+        """Resolve an isolated per-port CommanderAgent for local MPPM instances (Host P0 / Client P1)."""
+        if (
+            not bridge_port_header
+            or active_agent.bridge_client.is_mock_mode
+            or active_agent.bridge_client.config.player_id is not None
+        ):
+            return active_agent
+
+        try:
+            port = int(bridge_port_header.strip())
+        except ValueError:
+            return active_agent
+
+        if port < 1024 or port > 65535:
+            return active_agent
+
+        # Fast check if this port already matches the primary agent's URL
+        primary_url = getattr(active_agent.bridge_client, "_bridge_url", None) or ""
+        if primary_url.endswith(f":{port}"):
+            return active_agent
+
+        with port_agents_lock:
+            existing = port_agents.get(port)
+            if existing is not None:
+                return existing
+
+        uc_mod, _ = _load_mcp_modules()
+        session_path = uc_mod.find_session_file_for_port(port)
+        if session_path is None:
+            logger.warning("No local session file found for X-Unity-Bridge-Port=%s; using primary bridge.", port)
+            return active_agent
+
+        secondary_bridge = uc_mod.UnityBridgeClient.from_env(session_file=session_path)
+        secondary_agent = CommanderAgent(
+            bridge_client=secondary_bridge,
+            llm_client=active_agent.llm_client,
+            laya_engine=active_agent.laya_engine,
+            use_laya=active_agent.use_laya,
+            telemetry=active_agent.telemetry,
+        )
+        with port_agents_lock:
+            port_agents[port] = secondary_agent
+        logger.info("Bound MPPM secondary CommanderAgent to %s (%s)", secondary_bridge._bridge_url, session_path.name)
+        return secondary_agent
 
     app = FastAPI(
         title="CSE-377 AI Strategic Commander & Laya Service",
-        version="2.1.0",
+        version="2.2.0",
         description=(
             "Localhost-only hybrid Laya (3-head LeJEPA + masked kNN + live teaching) "
             "and Ollama/MCP service for the Unity 6 RTS AI Commander."
@@ -116,6 +168,7 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
             "telemetry_log": str(active_agent.telemetry.log_path),
             "laya_enabled": active_agent.use_laya and active_agent.laya_engine is not None,
             "laya": laya_info,
+            "mppm_bound_ports": sorted(port_agents.keys()),
         }
 
     @app.get("/laya/health")
@@ -125,39 +178,47 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
         return active_agent.laya_engine.health()
 
     @app.post("/laya/decide")
-    def laya_decide(req: LayaDecideRequest) -> dict[str, Any]:
-        if active_agent.laya_engine is None:
+    def laya_decide(
+        req: LayaDecideRequest,
+        x_unity_bridge_port: str | None = Header(default=None, alias="X-Unity-Bridge-Port"),
+    ) -> dict[str, Any]:
+        target_agent = _resolve_agent_for_port(x_unity_bridge_port)
+        if target_agent.laya_engine is None:
             raise HTTPException(status_code=503, detail="Laya engine is disabled.")
         if req.use_live_snapshot or req.state is None:
             uc_mod, _ = _load_mcp_modules()
             try:
-                snap = active_agent.bridge_client.get_snapshot()
+                snap = target_agent.bridge_client.get_snapshot()
             except uc_mod.BridgeClientError as exc:
                 raise HTTPException(status_code=503, detail=f"Unity bridge error: {exc}") from exc
-            state, decision = active_agent.laya_engine.decide_from_snapshot(
+            state, decision = target_agent.laya_engine.decide_from_snapshot(
                 snap, use_soft_mask=req.useSoftMask
             )
             return {"state": state, **decision}
-        return active_agent.laya_engine.decide(
+        return target_agent.laya_engine.decide(
             req.state,
             legal_actions=req.legalActions,
             use_soft_mask=req.useSoftMask,
         )
 
     @app.post("/laya/teach")
-    def laya_teach(req: LayaTeachRequest) -> dict[str, Any]:
-        if active_agent.laya_engine is None:
+    def laya_teach(
+        req: LayaTeachRequest,
+        x_unity_bridge_port: str | None = Header(default=None, alias="X-Unity-Bridge-Port"),
+    ) -> dict[str, Any]:
+        target_agent = _resolve_agent_for_port(x_unity_bridge_port)
+        if target_agent.laya_engine is None:
             raise HTTPException(status_code=503, detail="Laya engine is disabled.")
         state = req.state
         if state is None:
             uc_mod, _ = _load_mcp_modules()
             try:
-                snap = active_agent.bridge_client.get_snapshot()
+                snap = target_agent.bridge_client.get_snapshot()
             except uc_mod.BridgeClientError as exc:
                 raise HTTPException(status_code=503, detail=f"Unity bridge error: {exc}") from exc
             state = project_snapshot_to_laya_state(snap)
         try:
-            return active_agent.laya_engine.teach(
+            return target_agent.laya_engine.teach(
                 state=state,
                 moves=req.moves,
                 head=req.head,
@@ -168,12 +229,17 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/commander/query")
-    async def commander_query(req: CommanderQueryRequest) -> dict[str, Any]:
+    def commander_query(
+        req: CommanderQueryRequest,
+        x_unity_bridge_port: str | None = Header(default=None, alias="X-Unity-Bridge-Port"),
+    ) -> dict[str, Any]:
+        """Synchronous route executed in FastAPI's threadpool so slow LLM calls never block the event loop."""
         if not req.prompt.strip():
             raise HTTPException(status_code=400, detail="prompt must not be empty.")
+        target_agent = _resolve_agent_for_port(x_unity_bridge_port)
         uc_mod, _ = _load_mcp_modules()
         try:
-            result = await active_agent.run_turn_async(
+            result = target_agent.run_turn(
                 req.prompt.strip(),
                 forward_to_unity=req.forward_to_unity,
             )
@@ -192,25 +258,26 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
             ) from exc
 
     @app.post("/commander/advise-async")
-    def commander_advise_async(req: CommanderQueryRequest) -> dict[str, Any]:
+    def commander_advise_async(
+        req: CommanderQueryRequest,
+        x_unity_bridge_port: str | None = Header(default=None, alias="X-Unity-Bridge-Port"),
+    ) -> dict[str, Any]:
         """Non-blocking background LLM strategic commentary (never stalls real-time decisions)."""
+        target_agent = _resolve_agent_for_port(x_unity_bridge_port)
         job_id = f"adv-{uuid.uuid4().hex[:10]}"
         with jobs_lock:
             async_jobs[job_id] = {"job_id": job_id, "status": "running", "result": None, "error": None}
 
         def _worker() -> None:
             try:
-                prev_use = active_agent.use_laya
-                # Run full LLM + MCP advisory pass in background without mutating global flag long-term
                 llm_agent = CommanderAgent(
-                    bridge_client=active_agent.bridge_client,
-                    llm_client=active_agent.llm_client,
-                    laya_engine=active_agent.laya_engine,
+                    bridge_client=target_agent.bridge_client,
+                    llm_client=target_agent.llm_client,
+                    laya_engine=target_agent.laya_engine,
                     use_laya=False,
-                    telemetry=active_agent.telemetry,
+                    telemetry=target_agent.telemetry,
                 )
                 res = llm_agent.run_turn(req.prompt.strip(), forward_to_unity=False)
-                _ = prev_use
                 with jobs_lock:
                     async_jobs[job_id] = {
                         "job_id": job_id,

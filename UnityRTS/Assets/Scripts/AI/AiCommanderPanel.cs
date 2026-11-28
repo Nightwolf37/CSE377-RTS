@@ -677,6 +677,10 @@ namespace RTS.AI
                 req.downloadHandler = new DownloadHandlerBuffer();
                 req.SetRequestHeader("Content-Type", "application/json");
                 req.SetRequestHeader("Accept", "application/json");
+                if (UnityAiBridgeServer.Instance != null && UnityAiBridgeServer.Instance.ListeningPort > 0)
+                {
+                    req.SetRequestHeader("X-Unity-Bridge-Port", UnityAiBridgeServer.Instance.ListeningPort.ToString());
+                }
                 req.timeout = Mathf.Max(5, Mathf.CeilToInt(requestTimeoutSeconds));
 
                 yield return req.SendWebRequest();
