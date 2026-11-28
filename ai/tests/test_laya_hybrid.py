@@ -228,6 +228,49 @@ class LayaHybridCommanderTestCase(unittest.TestCase):
                 else:
                     os.environ["LOCALAPPDATA"] = old_local
 
+    def test_newly_built_empty_farm_gets_workers_assigned_in_optimize_economy(self) -> None:
+        # Post-farm-construction state: low wood/iron/food and a constructed 0/4 Farm
+        snap = json.loads((FIXTURES_DIR / "early_game_fog.json").read_text(encoding="utf-8"))
+        snap["Wood"] = 70
+        snap["Iron"] = 45
+        snap["Food"] = 35
+        snap["FriendlyBuildings"] = [
+            b for b in snap["FriendlyBuildings"] if b.get("IsConstructed", False)
+        ]
+        snap["FriendlyBuildings"].append(
+            {
+                "InstanceId": 2999,
+                "Type": "Farm",
+                "Tier": 1,
+                "OwnerPlayerId": 0,
+                "IsConstructed": True,
+                "Health": 500,
+                "MaxHealth": 500,
+                "ProductionQueueCount": 0,
+                "IsUpgrading": False,
+                "CurrentlyTrainingUnit": None,
+                "OccupiedWorkerSlots": 0,
+                "MaxWorkerSlots": 4,
+                "ConstructionProgress": 1.0,
+                "UpgradeProgress": 0.0,
+                "Position": {"x": -70.0, "y": 0.0, "z": -70.0},
+            }
+        )
+        snap_path = self.tmp_dir / "post_farm_empty.json"
+        snap_path.write_text(json.dumps(snap), encoding="utf-8")
+
+        spy_llm = _CountingLlm()
+        agent, _ = self._make_hybrid_agent(snap_path, llm_client=spy_llm)
+        res = agent.run_turn("Analyze my resources, population, and idle workers to optimize my economy.")
+
+        self.assertEqual(spy_llm.calls, 0)
+        self.assertEqual(res.routing["escalation_action"], "laya_fastpath")
+        self.assertIsNotNone(res.proposed_plan)
+        assert res.proposed_plan is not None
+        farm_actions = [a for a in res.proposed_plan["Actions"] if a.get("Type") == "AssignWorkersToFarm"]
+        self.assertTrue(farm_actions, msg=f"Expected AssignWorkersToFarm, got {res.proposed_plan['Actions']}")
+        self.assertTrue(res.cost_estimate and res.cost_estimate["is_valid"])
+
 
 if __name__ == "__main__":
     unittest.main()

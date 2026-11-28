@@ -349,7 +349,25 @@ def resolve_laya_decision_to_action_plan(
 
     # 2. Workers Head -> AssignWorkersToResource / AssignWorkersToFarm / MoveUnits (Flee)
     if include_workers and all_worker_ids:
-        # Prefer idle workers; fall back to up to 2 workers when actively redirecting for T2/Farm/Flee
+        # Check whether a constructed Farm is sitting completely unstaffed while Food is low.
+        avail_farm_slots = int(laya_state.get("availableFarmSlots", 0))
+        constructed_farms = [
+            b for b in friendly_bldgs
+            if b.get("Type") == "Farm" and bool(b.get("IsConstructed", False))
+        ]
+        occupied_farm_workers = sum(int(b.get("OccupiedWorkerSlots", 0)) for b in constructed_farms)
+        if (
+            focus in ("optimize_economy", "full")
+            and avail_farm_slots > 0
+            and worker_move != "FLEE_TO_BASE"
+            and (
+                (occupied_farm_workers == 0 and food < 180)
+                or (str(laya_state.get("lowestResource", "")) == "Food" and worker_move != "GATHER_GOLD")
+            )
+        ):
+            worker_move = "GATHER_FOOD_FARM"
+
+        # Prefer idle workers; fall back to up to 2 workers when actively redirecting for Farm/Gold/T2/Flee
         candidate_workers = [wid for wid in idle_worker_ids if wid not in used_unit_ids]
         if not candidate_workers and worker_move in ("GATHER_GOLD", "GATHER_FOOD_FARM", "FLEE_TO_BASE", "GATHER_WOOD", "GATHER_IRON"):
             candidate_workers = [wid for wid in all_worker_ids if wid not in used_unit_ids][:2]

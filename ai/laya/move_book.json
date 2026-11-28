@@ -13,7 +13,7 @@
       "ranges": {
         "wood": [40, 140],
         "iron": [120, 220],
-        "food": [120, 220],
+        "food": [140, 240],
         "gold": [0, 0],
         "currentPopulation": [1, 4],
         "maxPopulation": [5, 10],
@@ -27,7 +27,7 @@
         "hasTcReady": true,
         "canUpgradeTc": true,
         "hasBarracks": false,
-        "availableFarmSlots": [0, 4],
+        "availableFarmSlots": [0, 1],
         "goldDiscovered": false
       }
     },
@@ -43,7 +43,7 @@
       "ranges": {
         "wood": [160, 300],
         "iron": [10, 90],
-        "food": [120, 240],
+        "food": [140, 240],
         "gold": [0, 20],
         "currentPopulation": [2, 6],
         "maxPopulation": [10, 15],
@@ -57,7 +57,7 @@
         "hasTcReady": true,
         "canUpgradeTc": true,
         "hasBarracks": false,
-        "availableFarmSlots": [0, 4],
+        "availableFarmSlots": [0, 1],
         "goldDiscovered": false
       }
     },
@@ -123,23 +123,53 @@
     },
     {
       "id": "early_gather_food_existing_farm",
-      "weight": 60,
+      "weight": 75,
       "moves": {
         "production": "TRAIN_WORKER",
         "workers": "GATHER_FOOD_FARM",
         "army": "SCOUT"
       },
-      "note": "Food is the lowest resource and open Farm slots are available: station workers on Farms.",
+      "note": "Constructed Farm has open slots and Food is low: station workers on the Farm for passive Food.",
       "ranges": {
-        "wood": [180, 360],
-        "iron": [120, 240],
-        "food": [55, 130],
+        "wood": [20, 360],
+        "iron": [10, 240],
+        "food": [50, 160],
         "gold": [0, 60],
-        "currentPopulation": [4, 10],
+        "currentPopulation": [3, 10],
         "freePop": [3, 8],
         "techTier": [1, 1],
-        "workerCount": [4, 8],
-        "idleWorkers": [1, 4],
+        "workerCount": [3, 8],
+        "idleWorkers": [0, 4],
+        "friendlyMilitaryCount": [0, 2],
+        "enemyMilitaryCount": [0, 0],
+        "enemyVillagersVisible": [0, 0],
+        "enemyBuildingsVisible": [0, 0],
+        "hasTcReady": true,
+        "canUpgradeTc": true,
+        "hasBarracks": false,
+        "availableFarmSlots": [2, 4],
+        "goldDiscovered": false
+      }
+    },
+    {
+      "id": "early_staff_farm_low_food_no_train",
+      "weight": 60,
+      "moves": {
+        "production": "NONE",
+        "workers": "GATHER_FOOD_FARM",
+        "army": "SCOUT"
+      },
+      "note": "Farm finished while Food is below 50: assign workers to Farm immediately to restart Food income.",
+      "ranges": {
+        "wood": [0, 180],
+        "iron": [0, 120],
+        "food": [0, 49],
+        "gold": [0, 40],
+        "currentPopulation": [2, 10],
+        "freePop": [2, 8],
+        "techTier": [1, 1],
+        "workerCount": [2, 8],
+        "idleWorkers": [0, 4],
         "friendlyMilitaryCount": [0, 2],
         "enemyMilitaryCount": [0, 0],
         "enemyVillagersVisible": [0, 0],
