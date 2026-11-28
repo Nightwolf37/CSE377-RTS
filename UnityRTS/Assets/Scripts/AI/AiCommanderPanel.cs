@@ -39,12 +39,15 @@ namespace RTS.AI
             Instance = null;
         }
 
-        /// <summary>True while the player is typing inside the AI Commander chat input field.</summary>
-        public static bool IsChatInputFocused => Instance != null && Instance.enableAiCommander && Instance.isChatInputFocused;
+        /// <summary>True while typing inside the AI Commander chat field or Laya live-teaching overlay.</summary>
+        public static bool IsChatInputFocused =>
+            (Instance != null && Instance.enableAiCommander && Instance.isChatInputFocused)
+            || LayaTeacher.IsTeachingOverlayOpen;
 
-        /// <summary>Returns true if the given Unity screen position (bottom-left origin) lies over the AI panel.</summary>
+        /// <summary>Returns true if the given Unity screen position (bottom-left origin) lies over the AI panel or LayaTeacher.</summary>
         public static bool IsScreenPointOverPanel(Vector2 screenPos)
         {
+            if (LayaTeacher.IsScreenPointOverTeacher(screenPos)) return true;
             if (Instance == null || !Instance.enableAiCommander) return false;
             Rect rect = Instance.GetOverlayRect();
             if (rect.width <= 0f || rect.height <= 0f) return false;
@@ -120,6 +123,14 @@ namespace RTS.AI
             }
             Instance = this;
             isExpanded = startExpanded;
+
+            // Ensure LayaTeacher (`T`-key live teaching) is available alongside the Commander panel.
+            var teacher = GetComponent<LayaTeacher>();
+            if (teacher == null)
+            {
+                teacher = gameObject.AddComponent<LayaTeacher>();
+            }
+            teacher.CommanderServiceUrl = commanderServiceUrl;
         }
 
         private void OnEnable()
@@ -308,7 +319,11 @@ namespace RTS.AI
                 : "<color=#66E088>Local 8766</color>";
             GUILayout.Label($"<b>AI Commander</b>  [{modeTag} | {connTag}]", richLabelStyle);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Hide [F8]", GUILayout.Width(76f)))
+            if (GUILayout.Button("Teach [T]", GUILayout.Width(72f)))
+            {
+                LayaTeacher.Instance?.OpenTeachingMode();
+            }
+            if (GUILayout.Button("Hide [F8]", GUILayout.Width(72f)))
             {
                 IsExpanded = false;
             }
@@ -409,6 +424,21 @@ namespace RTS.AI
 
             GUILayout.Space(3f);
             GUILayout.Label(EscapeRichText(lastResponse.Explanation ?? ""), wrappedLabelStyle);
+
+            if (lastResponse.Laya != null)
+            {
+                string unfamiliarTag = lastResponse.Laya.IsUnfamiliar
+                    ? "  <color=#FFAA44><b>[UNFAMILIAR — Press T to teach]</b></color>"
+                    : "";
+                GUILayout.Space(3f);
+                GUILayout.Label(
+                    $"<color=#88EECC><b>Laya 3-Head</b> [{EscapeRichText(lastResponse.Laya.Phase)}] " +
+                    $"Prod={EscapeRichText(lastResponse.Laya.Production)} | " +
+                    $"Work={EscapeRichText(lastResponse.Laya.Workers)} | " +
+                    $"Army={EscapeRichText(lastResponse.Laya.Army)} " +
+                    $"(conf {lastResponse.Laya.Confidence:P0}, nov {lastResponse.Laya.Novelty:F2})</color>{unfamiliarTag}",
+                    wrappedLabelStyle);
+            }
 
             if (lastResponse.LatencyMs != null)
             {
@@ -785,6 +815,21 @@ namespace RTS.AI
                     };
                 }
 
+                if (root["laya"] is JObject layaObj)
+                {
+                    JObject acts = layaObj["actions"] as JObject;
+                    response.Laya = new LayaSummary
+                    {
+                        Phase = layaObj.Value<string>("phase") ?? "",
+                        Production = acts?.Value<string>("production") ?? "",
+                        Workers = acts?.Value<string>("workers") ?? "",
+                        Army = acts?.Value<string>("army") ?? "",
+                        Confidence = layaObj.Value<float?>("confidence") ?? 0f,
+                        Novelty = layaObj.Value<float?>("novelty") ?? 0f,
+                        IsUnfamiliar = layaObj.Value<bool?>("isUnfamiliar") ?? false
+                    };
+                }
+
                 JToken planToken = root["proposed_plan"];
                 if (planToken != null && planToken.Type == JTokenType.Object)
                 {
@@ -906,6 +951,18 @@ namespace RTS.AI
             public ConfidenceSummary Confidence;
             public LatencySummary LatencyMs;
             public SafetySummary Safety;
+            public LayaSummary Laya;
+        }
+
+        private sealed class LayaSummary
+        {
+            public string Phase;
+            public string Production;
+            public string Workers;
+            public string Army;
+            public float Confidence;
+            public float Novelty;
+            public bool IsUnfamiliar;
         }
 
         private sealed class ConfidenceSummary
