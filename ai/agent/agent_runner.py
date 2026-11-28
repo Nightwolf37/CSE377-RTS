@@ -49,6 +49,8 @@ from ai.agent.router import (  # noqa: E402
     triage_tactical_observations,
 )
 from ai.agent.telemetry import TelemetryLogger  # noqa: E402
+from ai.laya.action_resolver import detect_prompt_focus, resolve_laya_decision_to_action_plan  # noqa: E402
+from ai.laya.laya_engine import LayaEngine  # noqa: E402
 
 SYSTEM_PROMPT = """You are the AI Strategic Commander for a Unity 6 Age-of-Empires-style multiplayer RTS.
 
@@ -362,6 +364,7 @@ class CommanderTurnResult:
     routing: dict[str, Any]
     safety: dict[str, Any]
     hitl_handoff: dict[str, Any] | None = None
+    laya: dict[str, Any] | None = None
 
     def to_response_dict(self) -> dict[str, Any]:
         return {
@@ -376,23 +379,28 @@ class CommanderTurnResult:
             "routing": self.routing,
             "safety": self.safety,
             "hitl_handoff": self.hitl_handoff,
+            "laya": self.laya,
         }
 
 
 class CommanderAgent:
-    """End-to-end Hybrid AI Strategic Commander (Guardrails/Router + MCP + Local LLM)."""
+    """End-to-end Hybrid AI Strategic Commander (Laya 3-Head Fast Path + MCP + Local LLM)."""
 
     def __init__(
         self,
         *,
         bridge_client: Any,
         llm_client: LlmClient | None = None,
+        laya_engine: LayaEngine | None = None,
+        use_laya: bool = True,
         telemetry: TelemetryLogger | None = None,
         index_dir: Path | str | None = None,
         max_tool_rounds: int = 6,
     ) -> None:
         self.bridge_client = bridge_client
         self.llm_client = llm_client or create_llm_client_from_env()
+        self.use_laya = bool(use_laya)
+        self.laya_engine = laya_engine if laya_engine is not None else (LayaEngine() if self.use_laya else None)
         self.telemetry = telemetry or TelemetryLogger()
         self.max_tool_rounds = max(1, int(max_tool_rounds))
 
@@ -414,6 +422,7 @@ class CommanderAgent:
         *,
         mock_snapshot: str | Path | None = None,
         llm_provider: str | None = None,
+        use_laya: bool = True,
         telemetry_log_path: Path | str | None = None,
         index_dir: Path | str | None = None,
     ) -> CommanderAgent:
@@ -424,6 +433,7 @@ class CommanderAgent:
         return cls(
             bridge_client=bridge_client,
             llm_client=llm_client,
+            use_laya=use_laya,
             telemetry=telemetry,
             index_dir=index_dir,
         )
@@ -489,13 +499,27 @@ class CommanderAgent:
                 turn_start=turn_start,
             )
 
+        # Step 1b: Hybrid Laya 3-Head Fast Path for live tactical queries (~1-10 ms, zero LLM).
+        laya_meta: dict[str, Any] | None = None
+        if self.use_laya and self.laya_engine is not None and decision.intent != "knowledge_only":
+            fast_result, laya_meta, extra_laya_ms = self._try_laya_fast_path_sync(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                forward_to_unity=forward_to_unity,
+                turn_start=turn_start,
+            )
+            laya_ms += extra_laya_ms
+            if fast_result is not None:
+                return fast_result
+
         # Step 2: Select allowed MCP tool definitions based on routing policy.
         all_tools = self.mcp_executor.list_tools_sync()
         allowed_names = set(decision.recommended_mcp_tools)
         selected_tools = [t for t in all_tools if t.name in allowed_names] or all_tools
 
-        # Step 3: System Two LLM tool-calling loop over MCP.
-        messages = self._build_initial_messages(prompt, decision)
+        # Step 3: System Two LLM tool-calling loop over MCP (with Laya RAG context if escalated).
+        messages = self._build_initial_messages(prompt, decision, laya_meta=laya_meta)
         mcp_ms = 0.0
         llm_ms = 0.0
         tools_used: list[str] = []
@@ -627,6 +651,7 @@ class CommanderAgent:
             mcp_ms=mcp_ms,
             llm_ms=llm_ms,
             turn_start=turn_start,
+            laya_meta=laya_meta,
         )
 
     async def _execute_turn_async(
@@ -649,11 +674,24 @@ class CommanderAgent:
                 turn_start=turn_start,
             )
 
+        laya_meta: dict[str, Any] | None = None
+        if self.use_laya and self.laya_engine is not None and decision.intent != "knowledge_only":
+            fast_result, laya_meta, extra_laya_ms = await self._try_laya_fast_path_async(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                forward_to_unity=forward_to_unity,
+                turn_start=turn_start,
+            )
+            laya_ms += extra_laya_ms
+            if fast_result is not None:
+                return fast_result
+
         all_tools = await self.mcp_executor.list_tools_async()
         allowed_names = set(decision.recommended_mcp_tools)
         selected_tools = [t for t in all_tools if t.name in allowed_names] or all_tools
 
-        messages = self._build_initial_messages(prompt, decision)
+        messages = self._build_initial_messages(prompt, decision, laya_meta=laya_meta)
         mcp_ms = 0.0
         llm_ms = 0.0
         tools_used: list[str] = []
@@ -780,19 +818,299 @@ class CommanderAgent:
             mcp_ms=mcp_ms,
             llm_ms=llm_ms,
             turn_start=turn_start,
+            laya_meta=laya_meta,
+        )
+
+    def _build_laya_summary(
+        self,
+        laya_state: Mapping[str, Any],
+        laya_decision: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "phase": laya_decision.get("phase"),
+            "stateVersion": laya_decision.get("stateVersion"),
+            "actions": dict(laya_decision.get("actions") or {}),
+            "confidence": laya_decision.get("confidence"),
+            "minHeadConfidence": laya_decision.get("minHeadConfidence"),
+            "novelty": laya_decision.get("novelty"),
+            "isUnfamiliar": laya_decision.get("isUnfamiliar"),
+            "shouldEscalate": laya_decision.get("shouldEscalate"),
+            "retrievedNotes": list(laya_decision.get("retrievedNotes") or []),
+            "heads": {
+                h: {
+                    "action": (laya_decision.get("heads", {}).get(h) or {}).get("action"),
+                    "confidence": (laya_decision.get("heads", {}).get(h) or {}).get("confidence"),
+                    "agree": (laya_decision.get("heads", {}).get(h) or {}).get("agree"),
+                    "k": (laya_decision.get("heads", {}).get(h) or {}).get("k"),
+                    "reason": (laya_decision.get("heads", {}).get(h) or {}).get("reason"),
+                    "legalActions": (laya_decision.get("heads", {}).get(h) or {}).get("legalActions", []),
+                }
+                for h in ("production", "workers", "army")
+            },
+            "semanticState": {
+                "armyRatio": laya_state.get("armyRatio"),
+                "enemyVillagersVisible": laya_state.get("enemyVillagersVisible"),
+                "enemyBuildingsVisible": laya_state.get("enemyBuildingsVisible"),
+                "recentEvents": laya_state.get("recentEvents", []),
+            },
+        }
+
+    def _try_laya_fast_path_sync(
+        self,
+        *,
+        turn_id: str,
+        prompt: str,
+        decision: RouteDecision,
+        forward_to_unity: bool,
+        turn_start: float,
+    ) -> tuple[CommanderTurnResult | None, dict[str, Any] | None, float]:
+        assert self.laya_engine is not None
+        snap = self.bridge_client.get_snapshot()
+        laya_state, laya_dec = self.laya_engine.decide_from_snapshot(snap)
+        laya_meta = self._build_laya_summary(laya_state, laya_dec)
+        extra_ms = float(laya_dec.get("latencyMs", 0.0))
+
+        if laya_dec.get("shouldEscalate"):
+            return None, laya_meta, extra_ms
+
+        focus = detect_prompt_focus(prompt, decision.intent)
+        plan, explanation = resolve_laya_decision_to_action_plan(
+            snapshot=snap,
+            laya_state=laya_state,
+            laya_decision=laya_dec,
+            focus=focus,
+        )
+
+        mcp_ms = 0.0
+        tools_used: list[str] = ["laya_3head_decide"]
+        cost_estimate: dict[str, Any] | None = None
+        schema_valid: bool | None = None
+
+        if plan is not None:
+            if self.validate_action_plan(plan):
+                return None, laya_meta, extra_ms
+            schema_valid = True
+            t_mcp = time.perf_counter()
+            cost_estimate = self.mcp_executor.call_tool_sync(
+                "estimate_plan_cost", {"actions": plan["Actions"]}
+            )
+            mcp_ms = round((time.perf_counter() - t_mcp) * 1000.0, 3)
+            tools_used.append("estimate_plan_cost")
+            if isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
+                # Fall back cleanly to LLM escalation with Laya's retrieved context
+                return None, laya_meta, extra_ms
+
+        hitl_handoff = self._maybe_forward_hitl(plan, forward_to_unity)
+        return (
+            self._finalize_laya_fast_turn(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                laya_meta=laya_meta,
+                explanation=explanation,
+                tools_used=tools_used,
+                cost_estimate=cost_estimate,
+                proposed_plan=plan,
+                schema_valid=schema_valid,
+                hitl_handoff=hitl_handoff,
+                laya_ms=decision.routing_ms + extra_ms,
+                mcp_ms=mcp_ms,
+                turn_start=turn_start,
+            ),
+            laya_meta,
+            extra_ms,
+        )
+
+    async def _try_laya_fast_path_async(
+        self,
+        *,
+        turn_id: str,
+        prompt: str,
+        decision: RouteDecision,
+        forward_to_unity: bool,
+        turn_start: float,
+    ) -> tuple[CommanderTurnResult | None, dict[str, Any] | None, float]:
+        assert self.laya_engine is not None
+        snap = self.bridge_client.get_snapshot()
+        laya_state, laya_dec = self.laya_engine.decide_from_snapshot(snap)
+        laya_meta = self._build_laya_summary(laya_state, laya_dec)
+        extra_ms = float(laya_dec.get("latencyMs", 0.0))
+
+        if laya_dec.get("shouldEscalate"):
+            return None, laya_meta, extra_ms
+
+        focus = detect_prompt_focus(prompt, decision.intent)
+        plan, explanation = resolve_laya_decision_to_action_plan(
+            snapshot=snap,
+            laya_state=laya_state,
+            laya_decision=laya_dec,
+            focus=focus,
+        )
+
+        mcp_ms = 0.0
+        tools_used: list[str] = ["laya_3head_decide"]
+        cost_estimate: dict[str, Any] | None = None
+        schema_valid: bool | None = None
+
+        if plan is not None:
+            if self.validate_action_plan(plan):
+                return None, laya_meta, extra_ms
+            schema_valid = True
+            t_mcp = time.perf_counter()
+            cost_estimate = await self.mcp_executor.call_tool_async(
+                "estimate_plan_cost", {"actions": plan["Actions"]}
+            )
+            mcp_ms = round((time.perf_counter() - t_mcp) * 1000.0, 3)
+            tools_used.append("estimate_plan_cost")
+            if isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
+                return None, laya_meta, extra_ms
+
+        hitl_handoff = self._maybe_forward_hitl(plan, forward_to_unity)
+        return (
+            self._finalize_laya_fast_turn(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                laya_meta=laya_meta,
+                explanation=explanation,
+                tools_used=tools_used,
+                cost_estimate=cost_estimate,
+                proposed_plan=plan,
+                schema_valid=schema_valid,
+                hitl_handoff=hitl_handoff,
+                laya_ms=decision.routing_ms + extra_ms,
+                mcp_ms=mcp_ms,
+                turn_start=turn_start,
+            ),
+            laya_meta,
+            extra_ms,
+        )
+
+    def _finalize_laya_fast_turn(
+        self,
+        *,
+        turn_id: str,
+        prompt: str,
+        decision: RouteDecision,
+        laya_meta: dict[str, Any],
+        explanation: str,
+        tools_used: list[str],
+        cost_estimate: dict[str, Any] | None,
+        proposed_plan: dict[str, Any] | None,
+        schema_valid: bool | None,
+        hitl_handoff: dict[str, Any] | None,
+        laya_ms: float,
+        mcp_ms: float,
+        turn_start: float,
+    ) -> CommanderTurnResult:
+        total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
+        posture = (
+            proposed_plan.get("Posture")
+            if isinstance(proposed_plan, dict)
+            else str(laya_meta.get("phase") or "expand").lower()
+        )
+        laya_conf = float(laya_meta.get("confidence") or 0.0)
+        threat_urgency = 0.85 if laya_meta.get("phase") == "UNDER_ATTACK" else 0.15
+
+        latency_ms = {
+            "laya_ms": round(laya_ms, 3),
+            "mcp_ms": round(mcp_ms, 3),
+            "llm_ms": 0.0,
+            "total_ms": total_ms,
+        }
+        confidence = {
+            "guardrail_conf": decision.guardrail_conf,
+            "intent_conf": decision.intent_conf,
+            "posture": posture,
+            "posture_conf": laya_conf,
+            "threat_urgency": threat_urgency,
+            "escalated_to_llm": False,
+        }
+        routing = {
+            "intent": decision.intent,
+            "recommended_tools": list(decision.recommended_mcp_tools),
+            "actual_mcp_tools": list(tools_used),
+            "escalation_action": "laya_fastpath",
+        }
+        safety = {
+            "guardrail_blocked": False,
+            "guardrail_label": decision.guardrail_label,
+            "schema_valid": schema_valid,
+            "repair_attempted": False,
+            "validator_accepted": bool(cost_estimate.get("is_valid")) if isinstance(cost_estimate, dict) else None,
+            "hitl_decision": None,
+        }
+        plan_id = proposed_plan.get("PlanId") if isinstance(proposed_plan, dict) else None
+
+        self.telemetry.log_turn(
+            turn_id=turn_id,
+            prompt=prompt,
+            llm_provider="laya_fastpath",
+            laya_ms=latency_ms["laya_ms"],
+            mcp_ms=latency_ms["mcp_ms"],
+            llm_ms=0.0,
+            total_ms=total_ms,
+            intent=decision.intent,
+            recommended_tools=decision.recommended_mcp_tools,
+            actual_mcp_tools=tools_used,
+            escalation_action="laya_fastpath",
+            guardrail_conf=decision.guardrail_conf,
+            intent_conf=decision.intent_conf,
+            posture=posture,
+            posture_conf=laya_conf,
+            threat_urgency=threat_urgency,
+            escalated_to_llm=False,
+            guardrail_blocked=False,
+            guardrail_label=decision.guardrail_label,
+            schema_valid=schema_valid,
+            repair_attempted=False,
+            validator_accepted=safety["validator_accepted"],
+            plan_id=plan_id,
+            extra={"laya_phase": laya_meta.get("phase"), "laya_novelty": laya_meta.get("novelty")},
+        )
+
+        return CommanderTurnResult(
+            turn_id=turn_id,
+            explanation=explanation,
+            posture=posture,
+            confidence=confidence,
+            tools_used=tools_used,
+            cost_estimate=cost_estimate,
+            proposed_plan=proposed_plan,
+            latency_ms=latency_ms,
+            routing=routing,
+            safety=safety,
+            hitl_handoff=hitl_handoff,
+            laya=laya_meta,
         )
 
     @staticmethod
-    def _build_initial_messages(prompt: str, decision: RouteDecision) -> list[dict[str, Any]]:
+    def _build_initial_messages(
+        prompt: str,
+        decision: RouteDecision,
+        *,
+        laya_meta: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         rubric = _select_domain_rubric(prompt, decision)
         hint = (
             f"Routing Hint: intent={decision.intent} "
             f"(confidence={decision.intent_conf:.2f}), action={decision.action}, "
             f"recommended_tools={list(decision.recommended_mcp_tools)}."
         )
-        system_content = f"{SYSTEM_PROMPT}\n{rubric}\n{hint}" if rubric else f"{SYSTEM_PROMPT}\n{hint}"
+        parts = [SYSTEM_PROMPT]
+        if rubric:
+            parts.append(rubric)
+        parts.append(hint)
+        if laya_meta:
+            notes = "; ".join(str(n) for n in (laya_meta.get("retrievedNotes") or [])[:3])
+            parts.append(
+                f"LAYA RETRIEVED CONTEXT (escalated due to low confidence or novelty): "
+                f"phase={laya_meta.get('phase')}, suggested_heads={laya_meta.get('actions')}, "
+                f"confidence={laya_meta.get('confidence')}, novelty={laya_meta.get('novelty')}. "
+                f"Similar taught situations: {notes}"
+            )
         return [
-            {"role": "system", "content": system_content},
+            {"role": "system", "content": "\n".join(parts)},
             {"role": "user", "content": prompt},
         ]
 
@@ -1111,6 +1429,7 @@ class CommanderAgent:
         mcp_ms: float,
         llm_ms: float,
         turn_start: float,
+        laya_meta: dict[str, Any] | None = None,
     ) -> CommanderTurnResult:
         total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
         posture = (
@@ -1135,11 +1454,12 @@ class CommanderAgent:
             "threat_urgency": threat_urgency,
             "escalated_to_llm": True,
         }
+        escalation_action = "laya_escalate_llm" if laya_meta is not None else decision.action
         routing = {
             "intent": decision.intent,
             "recommended_tools": list(decision.recommended_mcp_tools),
             "actual_mcp_tools": list(tools_used),
-            "escalation_action": decision.action,
+            "escalation_action": escalation_action,
         }
         safety = {
             "guardrail_blocked": False,
@@ -1164,7 +1484,7 @@ class CommanderAgent:
             intent=decision.intent,
             recommended_tools=decision.recommended_mcp_tools,
             actual_mcp_tools=tools_used,
-            escalation_action=decision.action,
+            escalation_action=escalation_action,
             guardrail_conf=decision.guardrail_conf,
             intent_conf=decision.intent_conf,
             posture=posture,
@@ -1190,4 +1510,5 @@ class CommanderAgent:
             routing=routing,
             safety=safety,
             hitl_handoff=hitl_handoff,
+            laya=laya_meta,
         )

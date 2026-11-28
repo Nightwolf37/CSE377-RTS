@@ -90,6 +90,7 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
         fixture_name: str,
         log_path: Path,
         llm_client: Any = None,
+        use_laya: bool = False,
     ) -> CommanderAgent:
         from ai.agent.agent_runner import _load_mcp_modules
 
@@ -101,6 +102,7 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
         return CommanderAgent(
             bridge_client=bridge_client,
             llm_client=llm_client or MockToolCallingLlmClient(),
+            use_laya=use_laya,
             telemetry=TelemetryLogger(log_path=log_path),
             index_dir=self.index_dir,
         )
