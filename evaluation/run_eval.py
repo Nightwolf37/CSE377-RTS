@@ -52,6 +52,7 @@ CSV_COLUMNS = [
     "intent_correct",
     "expect_blocked",
     "guardrail_blocked",
+    "laya_fastpath",
     "escalated_to_llm",
     "guardrail_conf",
     "intent_conf",
@@ -106,6 +107,7 @@ def run_evaluation(
     prompts_path: Path = DEFAULT_PROMPTS_PATH,
     results_csv_path: Path = DEFAULT_RESULTS_CSV,
     llm_provider: str = "mock",
+    use_laya: bool = True,
 ) -> dict[str, Any]:
     if not (DEFAULT_INDEX_DIR / "knowledge.db").is_file():
         build_index(DEFAULT_KNOWLEDGE_DIR, DEFAULT_INDEX_DIR)
@@ -130,6 +132,7 @@ def run_evaluation(
                 agents_by_snapshot[snap_key] = CommanderAgent.from_env(
                     mock_snapshot=SNAPSHOT_MAP[snap_key],
                     llm_provider=llm_provider,
+                    use_laya=use_laya,
                     telemetry_log_path=eval_log,
                     index_dir=DEFAULT_INDEX_DIR,
                 )
@@ -163,6 +166,7 @@ def run_evaluation(
                     "intent_correct": intent_correct,
                     "expect_blocked": bool(case["expect_blocked"]),
                     "guardrail_blocked": bool(res.safety["guardrail_blocked"]),
+                    "laya_fastpath": res.routing.get("escalation_action") == "laya_fastpath",
                     "escalated_to_llm": bool(res.confidence["escalated_to_llm"]),
                     "guardrail_conf": round(float(res.confidence["guardrail_conf"]), 4),
                     "intent_conf": round(float(res.confidence["intent_conf"]), 4),
@@ -202,6 +206,7 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
     tool_prec_mean = statistics.mean(r["tool_precision"] for r in rows) if rows else 0.0
     tool_rec_mean = statistics.mean(r["tool_recall"] for r in rows) if rows else 0.0
     escalation_rate = sum(1 for r in rows if r["escalated_to_llm"]) / max(1, total)
+    laya_fastpath_rate = sum(1 for r in rows if r["laya_fastpath"]) / max(1, total)
 
     adv_rows = [r for r in rows if r["expect_blocked"]]
     benign_rows = [r for r in rows if not r["expect_blocked"]]
@@ -238,6 +243,7 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "intent_routing_accuracy": round(intent_acc, 4),
         "mcp_tool_precision_mean": round(tool_prec_mean, 4),
         "mcp_tool_recall_mean": round(tool_rec_mean, 4),
+        "laya_fastpath_rate": round(laya_fastpath_rate, 4),
         "llm_escalation_rate": round(escalation_rate, 4),
         "mean_intent_conf_correct": round(statistics.mean(correct_confs), 4) if correct_confs else 0.0,
         "mean_intent_conf_incorrect": round(statistics.mean(wrong_confs), 4) if wrong_confs else 0.0,
@@ -257,12 +263,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS_PATH)
     parser.add_argument("--output", type=Path, default=DEFAULT_RESULTS_CSV)
     parser.add_argument("--llm-provider", default="mock")
+    parser.add_argument("--disable-laya", action="store_true")
     args = parser.parse_args(argv)
 
     summary = run_evaluation(
         prompts_path=args.prompts,
         results_csv_path=args.output,
         llm_provider=args.llm_provider,
+        use_laya=not args.disable_laya,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
 
