@@ -39,12 +39,15 @@ namespace RTS.AI
             Instance = null;
         }
 
-        /// <summary>True while the player is typing inside the AI Commander chat input field.</summary>
-        public static bool IsChatInputFocused => Instance != null && Instance.enableAiCommander && Instance.isChatInputFocused;
+        /// <summary>True while typing inside the AI Commander chat field or Laya live-teaching overlay.</summary>
+        public static bool IsChatInputFocused =>
+            (Instance != null && Instance.enableAiCommander && Instance.isChatInputFocused)
+            || LayaTeacher.IsTeachingOverlayOpen;
 
-        /// <summary>Returns true if the given Unity screen position (bottom-left origin) lies over the AI panel.</summary>
+        /// <summary>Returns true if the given Unity screen position (bottom-left origin) lies over the AI panel or LayaTeacher.</summary>
         public static bool IsScreenPointOverPanel(Vector2 screenPos)
         {
+            if (LayaTeacher.IsScreenPointOverTeacher(screenPos)) return true;
             if (Instance == null || !Instance.enableAiCommander) return false;
             Rect rect = Instance.GetOverlayRect();
             if (rect.width <= 0f || rect.height <= 0f) return false;
@@ -59,8 +62,8 @@ namespace RTS.AI
         [Tooltip("Loopback URL of the local Python Commander FastAPI service (127.0.0.1:8766).")]
         [SerializeField] private string commanderServiceUrl = "http://127.0.0.1:8766";
 
-        [Tooltip("HTTP timeout in seconds for /commander/query requests.")]
-        [SerializeField] private float requestTimeoutSeconds = 30f;
+        [Tooltip("HTTP timeout in seconds for /commander/query requests (90s allows cold-loading local Ollama models).")]
+        [SerializeField] private float requestTimeoutSeconds = 90f;
 
         [Tooltip("Whether the AI Commander panel starts expanded on match start.")]
         [SerializeField] private bool startExpanded = false;
@@ -120,6 +123,14 @@ namespace RTS.AI
             }
             Instance = this;
             isExpanded = startExpanded;
+
+            // Ensure LayaTeacher (`T`-key live teaching) is available alongside the Commander panel.
+            var teacher = GetComponent<LayaTeacher>();
+            if (teacher == null)
+            {
+                teacher = gameObject.AddComponent<LayaTeacher>();
+            }
+            teacher.CommanderServiceUrl = commanderServiceUrl;
         }
 
         private void OnEnable()
@@ -308,7 +319,11 @@ namespace RTS.AI
                 : "<color=#66E088>Local 8766</color>";
             GUILayout.Label($"<b>AI Commander</b>  [{modeTag} | {connTag}]", richLabelStyle);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Hide [F8]", GUILayout.Width(76f)))
+            if (GUILayout.Button("Teach [T]", GUILayout.Width(72f)))
+            {
+                LayaTeacher.Instance?.OpenTeachingMode();
+            }
+            if (GUILayout.Button("Hide [F8]", GUILayout.Width(72f)))
             {
                 IsExpanded = false;
             }
@@ -336,7 +351,7 @@ namespace RTS.AI
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Assess Threat"))
             {
-                SubmitQuery("Assess visible enemy threats and recommend immediate defense or scouting.");
+                SubmitQuery("Assess visible enemy threats and decide whether to defend, attack, or scout.");
             }
             if (GUILayout.Button("Optimize Economy"))
             {
@@ -351,7 +366,7 @@ namespace RTS.AI
             }
             if (GUILayout.Button("Plan T2 Upgrade"))
             {
-                SubmitQuery("Check my tech status and plan the upgrade path to Town Center Tier 2.");
+                SubmitQuery("Check my tech status and plan Town Center Tier 2 upgrade or Tier 2 military buildings.");
             }
             GUILayout.EndHorizontal();
             GUI.enabled = true;
@@ -410,11 +425,26 @@ namespace RTS.AI
             GUILayout.Space(3f);
             GUILayout.Label(EscapeRichText(lastResponse.Explanation ?? ""), wrappedLabelStyle);
 
+            if (lastResponse.Laya != null)
+            {
+                string unfamiliarTag = lastResponse.Laya.IsUnfamiliar
+                    ? "  <color=#FFAA44><b>[UNFAMILIAR — Press T to teach]</b></color>"
+                    : "";
+                GUILayout.Space(3f);
+                GUILayout.Label(
+                    $"<color=#88EECC><b>Laya 3-Head</b> [{EscapeRichText(lastResponse.Laya.Phase)}] " +
+                    $"Prod={EscapeRichText(lastResponse.Laya.Production)} | " +
+                    $"Work={EscapeRichText(lastResponse.Laya.Workers)} | " +
+                    $"Army={EscapeRichText(lastResponse.Laya.Army)} " +
+                    $"(conf {lastResponse.Laya.Confidence:P0}, nov {lastResponse.Laya.Novelty:F2})</color>{unfamiliarTag}",
+                    wrappedLabelStyle);
+            }
+
             if (lastResponse.LatencyMs != null)
             {
                 GUILayout.Space(3f);
                 GUILayout.Label(
-                    $"<color=#B0B8C8>Latency: Jev {lastResponse.LatencyMs.JevMs:F1}ms | " +
+                    $"<color=#B0B8C8>Latency: Laya {lastResponse.LatencyMs.LayaMs:F1}ms | " +
                     $"MCP {lastResponse.LatencyMs.McpMs:F1}ms | " +
                     $"LLM {lastResponse.LatencyMs.LlmMs:F1}ms | " +
                     $"Total {lastResponse.LatencyMs.TotalMs:F1}ms</color>",
@@ -632,7 +662,7 @@ namespace RTS.AI
         {
             isQueryInFlight = true;
             statusIsError = false;
-            statusBanner = "Consulting AI Strategic Commander (Jev -> MCP -> LLM)...";
+            statusBanner = "Consulting AI Strategic Commander (Laya / MCP / LLM)...";
 
             string url = commanderServiceUrl.TrimEnd('/') + "/commander/query";
             string bodyJson = JsonConvert.SerializeObject(new
@@ -647,6 +677,10 @@ namespace RTS.AI
                 req.downloadHandler = new DownloadHandlerBuffer();
                 req.SetRequestHeader("Content-Type", "application/json");
                 req.SetRequestHeader("Accept", "application/json");
+                if (UnityAiBridgeServer.Instance != null && UnityAiBridgeServer.Instance.ListeningPort > 0)
+                {
+                    req.SetRequestHeader("X-Unity-Bridge-Port", UnityAiBridgeServer.Instance.ListeningPort.ToString());
+                }
                 req.timeout = Mathf.Max(5, Mathf.CeilToInt(requestTimeoutSeconds));
 
                 yield return req.SendWebRequest();
@@ -657,9 +691,12 @@ namespace RTS.AI
                 {
                     backendOffline = req.result == UnityWebRequest.Result.ConnectionError;
                     statusIsError = true;
+                    string serverDetail = TryExtractErrorDetail(req.downloadHandler != null ? req.downloadHandler.text : null);
                     statusBanner = backendOffline
                         ? "AI backend offline (run `python ai/agent/service.py` on 127.0.0.1:8766)."
-                        : $"AI Commander request failed (HTTP {req.responseCode}): {req.error}";
+                        : (!string.IsNullOrEmpty(serverDetail)
+                            ? $"HTTP {req.responseCode}: {serverDetail}"
+                            : $"AI Commander request failed (HTTP {req.responseCode}): {req.error}");
                     yield break;
                 }
 
@@ -766,7 +803,7 @@ namespace RTS.AI
                 {
                     response.LatencyMs = new LatencySummary
                     {
-                        JevMs = latObj.Value<float?>("jev_ms") ?? 0f,
+                        LayaMs = latObj.Value<float?>("laya_ms") ?? 0f,
                         McpMs = latObj.Value<float?>("mcp_ms") ?? 0f,
                         LlmMs = latObj.Value<float?>("llm_ms") ?? 0f,
                         TotalMs = latObj.Value<float?>("total_ms") ?? 0f
@@ -779,6 +816,21 @@ namespace RTS.AI
                     {
                         GuardrailBlocked = safeObj.Value<bool?>("guardrail_blocked") ?? false,
                         SchemaValid = safeObj.Value<bool?>("schema_valid")
+                    };
+                }
+
+                if (root["laya"] is JObject layaObj)
+                {
+                    JObject acts = layaObj["actions"] as JObject;
+                    response.Laya = new LayaSummary
+                    {
+                        Phase = layaObj.Value<string>("phase") ?? "",
+                        Production = acts?.Value<string>("production") ?? "",
+                        Workers = acts?.Value<string>("workers") ?? "",
+                        Army = acts?.Value<string>("army") ?? "",
+                        Confidence = layaObj.Value<float?>("confidence") ?? 0f,
+                        Novelty = layaObj.Value<float?>("novelty") ?? 0f,
+                        IsUnfamiliar = layaObj.Value<bool?>("isUnfamiliar") ?? false
                     };
                 }
 
@@ -800,6 +852,20 @@ namespace RTS.AI
             {
                 error = ex.Message;
                 return false;
+            }
+        }
+
+        private static string TryExtractErrorDetail(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return null;
+            try
+            {
+                JObject obj = JObject.Parse(body);
+                return obj.Value<string>("detail") ?? obj.Value<string>("error");
+            }
+            catch
+            {
+                return body.Length > 200 ? body.Substring(0, 200) : body;
             }
         }
 
@@ -889,6 +955,18 @@ namespace RTS.AI
             public ConfidenceSummary Confidence;
             public LatencySummary LatencyMs;
             public SafetySummary Safety;
+            public LayaSummary Laya;
+        }
+
+        private sealed class LayaSummary
+        {
+            public string Phase;
+            public string Production;
+            public string Workers;
+            public string Army;
+            public float Confidence;
+            public float Novelty;
+            public bool IsUnfamiliar;
         }
 
         private sealed class ConfidenceSummary
@@ -902,7 +980,7 @@ namespace RTS.AI
 
         private sealed class LatencySummary
         {
-            public float JevMs;
+            public float LayaMs;
             public float McpMs;
             public float LlmMs;
             public float TotalMs;

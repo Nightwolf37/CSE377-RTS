@@ -8,7 +8,8 @@ Security & Architecture invariants:
 - Fog-of-War strictness: ``get_visible_enemies()`` returns only Fog-of-War-visible
   entities and explicitly reports ``visible_enemy_count: 0`` when none are in sight.
 - RAG integration: ``search_game_knowledge()`` queries Phase 1's offline RAG store
-  with an optional server-injected ``rerank_callback`` slot for Phase 4 TypeSafe Jev.
+  with an optional server-injected ``rerank_callback`` slot for relevance reranking
+  and indirect-injection screening.
 
 Usage:
     # Stdio transport against live UnityAiBridgeServer
@@ -47,39 +48,250 @@ RerankCallback = Callable[[str, list[dict[str, Any]], int], list[dict[str, Any]]
 MAX_SAMPLE_UNIT_IDS_PER_TYPE = 10
 MAX_RAG_TOP_K = 20
 
+_CATEGORY_ALIASES: dict[str, str | None] = {
+    "": None,
+    "all": None,
+    "any": None,
+    "none": None,
+    "null": None,
+    "unit": "units",
+    "units": "units",
+    "building": "buildings",
+    "buildings": "buildings",
+    "tech": "technologies",
+    "technology": "technologies",
+    "technologies": "technologies",
+    "upgrade": "technologies",
+    "upgrades": "technologies",
+    "eco": "economy",
+    "economy": "economy",
+    "rule": "rules",
+    "rules": "rules",
+    "mechanic": "rules",
+    "mechanics": "rules",
+}
+
+
+def _normalize_rag_category(category: str | None) -> str | None:
+    if category is None:
+        return None
+    key = str(category).strip().lower()
+    if key in _CATEGORY_ALIASES:
+        return _CATEGORY_ALIASES[key]
+    return key
+
 
 def _ensure_rag_index(index_dir: Path) -> None:
     if not (index_dir / "knowledge.db").is_file():
         build_index(knowledge_dir=DEFAULT_KNOWLEDGE_DIR, index_dir=index_dir)
 
 
+_UNIT_POWER_WEIGHTS: dict[str, float] = {
+    "Worker": 0.25,
+    "Swordsman": 1.0,
+    "Archer": 1.0,
+    "Spearman": 1.2,
+    "Cavalry": 2.0,
+    "Catapult": 2.5,
+    "Trebuchet": 3.0,
+}
+
+
+def _compute_trainable_units_now(snap: dict[str, Any]) -> list[str]:
+    tech_tier = int(snap.get("TechTier", 1))
+    trainable: set[str] = set()
+    for b in snap.get("FriendlyBuildings", []):
+        if not isinstance(b, dict) or not b.get("IsConstructed", False) or b.get("IsUpgrading", False):
+            continue
+        b_type = str(b.get("Type", ""))
+        b_tier = int(b.get("Tier", 1))
+        if b_type == "TownCenter":
+            trainable.add("Worker")
+        elif b_type == "Barracks":
+            trainable.update(("Swordsman", "Archer"))
+            if b_tier >= 2 and tech_tier >= 2:
+                trainable.add("Spearman")
+        elif b_type == "Stables" and tech_tier >= 2:
+            trainable.add("Cavalry")
+        elif b_type == "Engineer" and tech_tier >= 2:
+            trainable.update(("Catapult", "Trebuchet"))
+    return sorted(trainable)
+
+
+def _find_suggested_build_position(snap: dict[str, Any]) -> dict[str, float] | None:
+    """Pick a deterministic, explored-near-base, non-overlapping ground build spot (y=0)."""
+    friendly_buildings = [
+        b for b in snap.get("FriendlyBuildings", []) if isinstance(b, dict)
+    ]
+    tc = next(
+        (b for b in friendly_buildings if b.get("Type") == "TownCenter" and isinstance(b.get("Position"), dict)),
+        None,
+    )
+    if tc is None:
+        return None
+    tc_pos = tc["Position"]
+    bx = float(tc_pos.get("x", 0.0))
+    bz = float(tc_pos.get("z", 0.0))
+
+    # Bias offsets toward map center so build spots stay inside bounds & explored territory.
+    sx = 1.0 if bx <= 0.0 else -1.0
+    sz = 1.0 if bz <= 0.0 else -1.0
+
+    obstacles: list[tuple[float, float]] = []
+    for b in friendly_buildings:
+        pos = b.get("Position")
+        if isinstance(pos, dict):
+            obstacles.append((float(pos.get("x", 0.0)), float(pos.get("z", 0.0))))
+    for r in snap.get("DiscoveredResources", []):
+        if isinstance(r, dict) and isinstance(r.get("Position"), dict):
+            pos = r["Position"]
+            obstacles.append((float(pos.get("x", 0.0)), float(pos.get("z", 0.0))))
+
+    offsets = (
+        (10.0 * sx, 10.0 * sz),
+        (13.0 * sx, 4.0 * sz),
+        (4.0 * sx, 13.0 * sz),
+        (15.0 * sx, 11.0 * sz),
+        (11.0 * sx, 15.0 * sz),
+        (16.0 * sx, 16.0 * sz),
+        (18.0 * sx, 6.0 * sz),
+        (6.0 * sx, 18.0 * sz),
+        (13.0 * sx, -7.0 * sz),
+        (-7.0 * sx, 13.0 * sz),
+        (20.0 * sx, 13.0 * sz),
+        (13.0 * sx, 20.0 * sz),
+        (22.0 * sx, 2.0 * sz),
+        (2.0 * sx, 22.0 * sz),
+    )
+    for clearance in (7.5, 6.0):
+        for dx, dz in offsets:
+            cx = round(max(-92.0, min(92.0, bx + dx)), 1)
+            cz = round(max(-92.0, min(92.0, bz + dz)), 1)
+            if all((cx - ox) ** 2 + (cz - oz) ** 2 >= clearance ** 2 for ox, oz in obstacles):
+                return {"x": cx, "y": 0.0, "z": cz}
+
+    return {"x": round(max(-92.0, min(92.0, bx + 12.0 * sx)), 1), "y": 0.0, "z": round(max(-92.0, min(92.0, bz + 12.0 * sz)), 1)}
+
+
 def _summarize_resources(snap: dict[str, Any]) -> dict[str, Any]:
     friendly_units = snap.get("FriendlyUnits", [])
-    living_workers = sum(
-        1
+    living_workers_list = [
+        u
         for u in friendly_units
         if u.get("Type") == "Worker" and int(u.get("Health", 1)) > 0
-    )
+    ]
+    living_workers = len(living_workers_list)
+    idle_worker_ids = [
+        int(u["InstanceId"])
+        for u in living_workers_list
+        if str(u.get("State", "Idle")) == "Idle" and "InstanceId" in u
+    ][:MAX_SAMPLE_UNIT_IDS_PER_TYPE]
+
     idle_workers = int(snap.get("IdleWorkerCount", 0))
     busy_workers = int(snap.get("BusyWorkerCount", 0))
     total_workers = max(living_workers, idle_workers + busy_workers)
 
     cur_pop = int(snap.get("CurrentPopulation", 0))
     max_pop = int(snap.get("MaxPopulation", 5))
+    pop_available = max(0, max_pop - cur_pop)
+    wood = int(snap.get("Wood", 0))
+    iron = int(snap.get("Iron", 0))
+    food = int(snap.get("Food", 0))
+    gold = int(snap.get("Gold", 0))
+    houses_under_construction = sum(
+        1
+        for b in snap.get("FriendlyBuildings", [])
+        if isinstance(b, dict) and b.get("Type") == "House" and not b.get("IsConstructed", False)
+    )
+
+    discovered_resource_types = sorted(
+        {
+            str(r.get("ResourceType"))
+            for r in snap.get("DiscoveredResources", [])
+            if isinstance(r, dict) and r.get("ResourceType") and int(r.get("Remaining", 0)) > 0
+        }
+    )
+    available_farm_slots = sum(
+        max(0, int(b.get("MaxWorkerSlots", 4)) - int(b.get("OccupiedWorkerSlots", 0)))
+        for b in snap.get("FriendlyBuildings", [])
+        if isinstance(b, dict) and b.get("Type") == "Farm" and b.get("IsConstructed", False)
+    )
+    constructed_buildings = dict(
+        sorted(
+            Counter(
+                str(b.get("Type", "Unknown"))
+                for b in snap.get("FriendlyBuildings", [])
+                if isinstance(b, dict) and b.get("IsConstructed", False)
+            ).items()
+        )
+    )
+    trainable_units_now = _compute_trainable_units_now(snap)
+    tc_pos = next(
+        (
+            b.get("Position")
+            for b in snap.get("FriendlyBuildings", [])
+            if isinstance(b, dict) and b.get("Type") == "TownCenter" and isinstance(b.get("Position"), dict)
+        ),
+        None,
+    )
+
+    farms_under_construction = sum(
+        1
+        for b in snap.get("FriendlyBuildings", [])
+        if isinstance(b, dict) and b.get("Type") == "Farm" and not b.get("IsConstructed", False)
+    )
+    tracked_resources: dict[str, int] = {"Wood": wood, "Iron": iron, "Food": food}
+    if "Gold" in discovered_resource_types:
+        tracked_resources["Gold"] = gold
+    lowest_resource = min(tracked_resources, key=lambda k: tracked_resources[k])
+
+    needs_house = pop_available <= 2 and houses_under_construction == 0
+    can_afford_house = wood >= 50 and iron >= 20
+    needs_farm = (food < 150 or lowest_resource == "Food") and available_farm_slots == 0 and farms_under_construction == 0
+    can_afford_farm = wood >= 100 and iron >= 50
+
+    tc_free_queue = sum(
+        max(0, 10 - int(b.get("ProductionQueueCount", 0)))
+        for b in snap.get("FriendlyBuildings", [])
+        if isinstance(b, dict)
+        and b.get("Type") == "TownCenter"
+        and b.get("IsConstructed", False)
+        and not b.get("IsUpgrading", False)
+    )
+    max_workers_affordable_now = min(pop_available, food // 50, tc_free_queue)
+    worker_ids = [
+        int(u["InstanceId"])
+        for u in living_workers_list
+        if "InstanceId" in u
+    ][:MAX_SAMPLE_UNIT_IDS_PER_TYPE]
 
     return {
-        "wood": int(snap.get("Wood", 0)),
-        "iron": int(snap.get("Iron", 0)),
-        "food": int(snap.get("Food", 0)),
-        "gold": int(snap.get("Gold", 0)),
+        "wood": wood,
+        "iron": iron,
+        "food": food,
+        "gold": gold,
+        "lowest_resource": lowest_resource,
         "population": {
             "current": cur_pop,
             "max": max_pop,
-            "available": max(0, max_pop - cur_pop),
+            "available": pop_available,
         },
+        "needs_house": needs_house,
+        "can_afford_house": can_afford_house,
+        "needs_farm": needs_farm,
+        "can_afford_farm": can_afford_farm,
+        "max_workers_affordable_now": max_workers_affordable_now,
         "idle_workers": idle_workers,
         "busy_workers": busy_workers,
         "total_workers": total_workers,
+        "idle_worker_ids": idle_worker_ids,
+        "worker_ids": worker_ids,
+        "discovered_resource_types": discovered_resource_types,
+        "available_farm_slots": available_farm_slots,
+        "constructed_buildings": constructed_buildings,
+        "trainable_units_now": trainable_units_now,
+        "base_position": tc_pos,
+        "suggested_build_position": _find_suggested_build_position(snap),
         "match_time": round(float(snap.get("MatchTime", 0.0)), 2),
         "snapshot_sequence": int(snap.get("SnapshotSequence", 0)),
     }
@@ -140,6 +352,7 @@ def _summarize_army(snap: dict[str, Any]) -> dict[str, Any]:
     total_units = len(friendly_units)
 
     return {
+        "owner_scope": "YOUR_OWN_FRIENDLY_UNITS_ONLY (not enemy units; call get_visible_enemies for enemy army)",
         "total_friendly_units": total_units,
         "military_unit_count": total_units - worker_count,
         "worker_count": worker_count,
@@ -180,6 +393,59 @@ def _summarize_visible_enemies(snap: dict[str, Any]) -> dict[str, Any]:
     unit_counts = dict(sorted(Counter(u["type"] for u in enemy_units).items()))
     total_visible = len(enemy_units) + len(enemy_buildings)
 
+    friendly_living = [
+        u for u in snap.get("FriendlyUnits", []) if isinstance(u, dict) and int(u.get("Health", 1)) > 0
+    ]
+    friendly_military = [u for u in friendly_living if u.get("Type") != "Worker"]
+    friendly_military_ids = [
+        int(u["InstanceId"]) for u in friendly_military if "InstanceId" in u
+    ][:MAX_SAMPLE_UNIT_IDS_PER_TYPE]
+    friendly_military_power = round(
+        sum(_UNIT_POWER_WEIGHTS.get(str(u.get("Type", "")), 1.0) for u in friendly_military), 2
+    )
+    visible_enemy_military_power = round(
+        sum(_UNIT_POWER_WEIGHTS.get(str(u.get("type", "")), 1.0) for u in enemy_units), 2
+    )
+
+    if total_visible == 0:
+        power_assessment = "no_enemy_intel_scout"
+    elif len(friendly_military) >= 2 and friendly_military_power > max(1.0, visible_enemy_military_power * 1.4):
+        power_assessment = "enemy_weaker_attack_window"
+    else:
+        power_assessment = "balanced_or_outnumbered_defend"
+
+    idle_workers = [
+        u for u in friendly_living
+        if u.get("Type") == "Worker" and str(u.get("State", "Idle")) == "Idle" and "InstanceId" in u
+    ]
+    scout_candidate_unit_id = (
+        friendly_military_ids[0]
+        if friendly_military_ids
+        else (int(idle_workers[0]["InstanceId"]) if idle_workers else None)
+    )
+
+    tc = next(
+        (
+            b for b in snap.get("FriendlyBuildings", [])
+            if isinstance(b, dict) and b.get("Type") == "TownCenter" and isinstance(b.get("Position"), dict)
+        ),
+        None,
+    )
+    bx = float(tc["Position"].get("x", 0.0)) if tc else 0.0
+    bz = float(tc["Position"].get("z", 0.0)) if tc else 0.0
+    sx = 1.0 if bx <= 0.0 else -1.0
+    sz = 1.0 if bz <= 0.0 else -1.0
+    suggested_scout_position = {
+        "x": round(max(-100.0, min(100.0, bx + 45.0 * sx)), 1),
+        "y": 0.0,
+        "z": round(max(-100.0, min(100.0, bz + 45.0 * sz)), 1),
+    }
+    defensive_rally_position = {
+        "x": round(max(-105.0, min(105.0, bx + 16.0 * sx)), 1),
+        "y": 0.0,
+        "z": round(max(-105.0, min(105.0, bz + 16.0 * sz)), 1),
+    }
+
     note = (
         "No enemy units or buildings are currently within your Fog-of-War vision. "
         "Unseen enemy forces may still exist outside vision."
@@ -192,8 +458,18 @@ def _summarize_visible_enemies(snap: dict[str, Any]) -> dict[str, Any]:
         "visible_enemy_unit_count": len(enemy_units),
         "visible_enemy_building_count": len(enemy_buildings),
         "enemy_units_by_type": unit_counts,
-        "enemy_units": enemy_units,
-        "enemy_buildings": enemy_buildings,
+        "enemy_units": enemy_units[:10],
+        "enemy_buildings": enemy_buildings[:10],
+        "friendly_military_count": len(friendly_military),
+        "friendly_military_power": friendly_military_power,
+        "visible_enemy_military_power": visible_enemy_military_power,
+        "power_assessment": power_assessment,
+        "friendly_military_ids": friendly_military_ids,
+        "scout_candidate_unit_id": scout_candidate_unit_id,
+        "suggested_scout_position": suggested_scout_position,
+        "defensive_rally_position": defensive_rally_position,
+        "trainable_units_now": _compute_trainable_units_now(snap),
+        "suggested_build_position": _find_suggested_build_position(snap),
         "fog_of_war_note": note,
     }
 
@@ -317,9 +593,91 @@ def _summarize_technology(
             }
         )
 
+    discovered_resource_types = sorted(
+        {
+            str(r.get("ResourceType"))
+            for r in snap.get("DiscoveredResources", [])
+            if isinstance(r, dict) and r.get("ResourceType") and int(r.get("Remaining", 0)) > 0
+        }
+    )
+    living_workers = [
+        u
+        for u in snap.get("FriendlyUnits", [])
+        if isinstance(u, dict) and u.get("Type") == "Worker" and int(u.get("Health", 1)) > 0
+    ]
+    idle_worker_ids = [
+        int(u["InstanceId"])
+        for u in living_workers
+        if str(u.get("State", "Idle")) == "Idle" and "InstanceId" in u
+    ][:MAX_SAMPLE_UNIT_IDS_PER_TYPE]
+    worker_ids = [
+        int(u["InstanceId"])
+        for u in living_workers
+        if "InstanceId" in u
+    ][:MAX_SAMPLE_UNIT_IDS_PER_TYPE]
+
+    # When TC2 is already built, summarize next T2 military structures (Barracks_T2, Stables, Engineer).
+    t2_next_structures: list[dict[str, Any]] = []
+    if tech_tier >= 2:
+        has_barracks_t2 = any(
+            b.get("Type") == "Barracks" and int(b.get("Tier", 1)) >= 2 for b in friendly_buildings
+        )
+        has_barracks_t1 = any(
+            b.get("Type") == "Barracks" and int(b.get("Tier", 1)) == 1 and b.get("IsConstructed", False) and not b.get("IsUpgrading", False)
+            for b in friendly_buildings
+        )
+        if not has_barracks_t2 and has_barracks_t1:
+            cost = {"wood": 100, "iron": 100, "food": 0, "gold": 50}
+            miss = {k: cost[k] - res[k] for k in cost if cost[k] > res[k]}
+            t2_next_structures.append({
+                "action": "UpgradeBuilding",
+                "building_type": "Barracks",
+                "target": "Barracks_T2",
+                "cost": cost,
+                "can_start_now": len(miss) == 0,
+                "missing_resources": miss,
+            })
+        for b_name, cost in (
+            ("Stables", {"wood": 250, "iron": 150, "food": 0, "gold": 50}),
+            ("Engineer", {"wood": 300, "iron": 200, "food": 0, "gold": 100}),
+        ):
+            already = any(b.get("Type") == b_name for b in friendly_buildings)
+            if not already:
+                miss = {k: cost[k] - res[k] for k in cost if cost[k] > res[k]}
+                t2_next_structures.append({
+                    "action": "PlaceBuilding",
+                    "building_type": b_name,
+                    "target": b_name,
+                    "cost": cost,
+                    "can_start_now": len(miss) == 0,
+                    "missing_resources": miss,
+                })
+
+    # Highlight discovered resources specifically needed for the next tier-ready upgrade or T2 structure.
+    discovered_set = set(discovered_resource_types)
+    needed_gather_resources: list[str] = []
+    upgrade_candidates = (
+        [u for u in available_upgrades if u.get("tier_requirement_met", False) and not u.get("can_start_now", False)]
+        if tech_tier < 2
+        else [s for s in t2_next_structures if not s.get("can_start_now", False)]
+    )
+    for item in upgrade_candidates:
+        for res_key in ("gold", "iron", "wood", "food"):
+            if int(item.get("missing_resources", {}).get(res_key, 0)) > 0:
+                title = res_key.capitalize()
+                if title in discovered_set and title not in needed_gather_resources:
+                    needed_gather_resources.append(title)
+
     return {
         "tech_tier": tech_tier,
         "town_center_tier": tc_tier or tech_tier,
+        "current_resources": res,
+        "discovered_resource_types": discovered_resource_types,
+        "needed_upgrade_gather_resources": needed_gather_resources,
+        "t2_next_structures": t2_next_structures,
+        "suggested_build_position": _find_suggested_build_position(snap),
+        "idle_worker_ids": idle_worker_ids,
+        "worker_ids": worker_ids,
         "constructed_buildings": constructed,
         "under_construction_buildings": under_construction,
         "upgrading_buildings": upgrading,
@@ -370,8 +728,9 @@ def create_mcp_server(
     @server.tool(
         name="get_army_status",
         description=(
-            "Return the local player's friendly unit counts by type, average HP, "
-            "idle/combat/gathering state breakdown, active production queues, and sample unit IDs."
+            "Return ONLY YOUR OWN FRIENDLY (allied) unit counts by type, average HP, "
+            "state breakdown, active production queues, and sample friendly unit IDs. "
+            "Never returns enemy units—call get_visible_enemies to inspect the enemy army."
         ),
     )
     def get_army_status() -> dict[str, Any]:
@@ -381,9 +740,9 @@ def create_mcp_server(
     @server.tool(
         name="get_visible_enemies",
         description=(
-            "Return strictly Fog-of-War-filtered enemy units and buildings currently inside "
-            "friendly vision, including positions, types, and HP. Explicitly returns "
-            "visible_enemy_count=0 when no enemies are visible."
+            "Return strictly Fog-of-War-filtered ENEMY army composition (enemy_units_by_type, "
+            "enemy_units) and ENEMY buildings currently inside friendly vision. ALWAYS call this "
+            "tool first to scout, assess, or counter the visible enemy army."
         ),
     )
     def get_visible_enemies() -> dict[str, Any]:
@@ -424,20 +783,26 @@ def create_mcp_server(
         category: str | None = None,
         top_k: int = 5,
     ) -> dict[str, Any]:
-        if top_k <= 0:
+        try:
+            parsed_top_k = int(top_k)
+        except (TypeError, ValueError):
+            parsed_top_k = 5
+        norm_category = _normalize_rag_category(category)
+
+        if parsed_top_k <= 0:
             return {
                 "query": query,
-                "category": category,
+                "category": norm_category,
                 "result_count": 0,
                 "reranked": False,
                 "results": [],
             }
 
-        clamped_k = min(int(top_k), MAX_RAG_TOP_K)
+        clamped_k = min(parsed_top_k, MAX_RAG_TOP_K)
         fetch_k = min(MAX_RAG_TOP_K, clamped_k * 2) if rerank_callback is not None else clamped_k
         chunks = search_knowledge(
             query=query,
-            category=category,
+            category=norm_category,
             top_k=fetch_k,
             index_dir=resolved_index_dir,
         )
@@ -451,7 +816,7 @@ def create_mcp_server(
 
         return {
             "query": query,
-            "category": category,
+            "category": norm_category,
             "result_count": len(chunks),
             "reranked": reranked,
             "results": chunks,

@@ -66,11 +66,35 @@ def load_session_file(session_file: str | Path | None = None) -> dict[str, Any] 
     for path in paths:
         if path.is_file():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
                     return data
             except (OSError, json.JSONDecodeError):
                 continue
+    return None
+
+
+def find_session_file_for_port(port: int) -> Path | None:
+    """Find a local UnityAiBridgeServer session file matching a loopback TCP port (MPPM multi-instance)."""
+    if not isinstance(port, int) or port < 1024 or port > 65535:
+        return None
+    dirs: list[Path] = []
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        dirs.append(Path(local_app_data) / "CSE377-RTS")
+    dirs.append(Path(tempfile.gettempdir()) / "CSE377-RTS")
+
+    for base in dirs:
+        for fname in (f"unity_bridge_session_{port}.json", "unity_bridge_session.json"):
+            candidate = base / fname
+            if not candidate.is_file():
+                continue
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and int(data.get("port", 0)) == port and data.get("token"):
+                return candidate
     return None
 
 
@@ -101,7 +125,7 @@ def _parse_optional_int(raw: str | None, env_name: str) -> int | None:
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 class UnityBridgeClient:
@@ -113,10 +137,15 @@ class UnityBridgeClient:
         *,
         knowledge_dir: Path | str | None = None,
         schema_path: Path | str | None = None,
+        session_file: str | Path | None = None,
+        allow_session_reload: bool = False,
     ) -> None:
         self.config = config
         self._knowledge_dir = Path(knowledge_dir) if knowledge_dir is not None else KNOWLEDGE_DIR
         self._schema_path = Path(schema_path) if schema_path is not None else SCHEMA_PATH
+        self._session_file = session_file
+        self._allow_session_reload = allow_session_reload
+        self._active_token: str | None = config.bridge_token
         self._bridge_url: str | None = None
 
         if self.config.mock_snapshot_path is None:
@@ -164,9 +193,11 @@ class UnityBridgeClient:
 
         resolved_url = (bridge_url or os.environ.get("UNITY_BRIDGE_URL") or "").strip()
         resolved_token = (bridge_token or os.environ.get("UNITY_BRIDGE_TOKEN") or "").strip() or None
+        explicit_token = resolved_token is not None
+        resolved_session_file = session_file or os.environ.get("UNITY_BRIDGE_SESSION_FILE")
 
         if mock_path is None and (not resolved_url or not resolved_token):
-            session_data = load_session_file(session_file or os.environ.get("UNITY_BRIDGE_SESSION_FILE"))
+            session_data = load_session_file(resolved_session_file)
             if session_data:
                 if not resolved_url and isinstance(session_data.get("url"), str):
                     resolved_url = session_data["url"].strip()
@@ -184,7 +215,13 @@ class UnityBridgeClient:
             mock_snapshot_path=mock_path,
             timeout_seconds=timeout_seconds,
         )
-        return cls(cfg, knowledge_dir=knowledge_dir, schema_path=schema_path)
+        return cls(
+            cfg,
+            knowledge_dir=knowledge_dir,
+            schema_path=schema_path,
+            session_file=resolved_session_file,
+            allow_session_reload=(mock_path is None and not explicit_token),
+        )
 
     @property
     def is_mock_mode(self) -> bool:
@@ -198,13 +235,36 @@ class UnityBridgeClient:
     def technologies_knowledge(self) -> dict[str, Any]:
         return self._tech_kb
 
+    def _reload_session_file(self) -> bool:
+        """Reload unity_bridge_session.json written by Unity Play Mode (supports restarts)."""
+        if not self._allow_session_reload:
+            return False
+        session_data = load_session_file(self._session_file)
+        if not session_data:
+            return False
+        new_token = str(session_data.get("token") or "").strip() or None
+        new_url = str(session_data.get("url") or "").strip()
+        changed = False
+        if new_url:
+            validated = validate_loopback_url(new_url)
+            if validated != self._bridge_url:
+                self._bridge_url = validated
+                changed = True
+        if new_token and new_token != self._active_token:
+            self._active_token = new_token
+            changed = True
+        return changed
+
     def _auth_headers(self) -> dict[str, str]:
-        if not self.config.bridge_token:
+        if not self._active_token and self._allow_session_reload:
+            self._reload_session_file()
+        if not self._active_token:
             raise BridgeClientError(
-                "UNITY_BRIDGE_TOKEN is not configured and no unity_bridge_session.json was found."
+                "UNITY_BRIDGE_TOKEN is not configured and no unity_bridge_session.json was found. "
+                "Start Unity Play Mode with UnityAiBridgeServer active first."
             )
         return {
-            "Authorization": f"Bearer {self.config.bridge_token}",
+            "Authorization": f"Bearer {self._active_token}",
             "Accept": "application/json",
         }
 
@@ -217,15 +277,24 @@ class UnityBridgeClient:
         if self._bridge_url is None:
             raise BridgeClientError("HTTP request attempted while in mock-snapshot mode.")
 
-        url = f"{self._bridge_url}{path}"
-        headers = self._auth_headers()
-        try:
-            with httpx.Client(timeout=self.config.timeout_seconds) as client:
-                response = client.request(method, url, headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            # Never echo auth headers or token values in error messages.
-            raise BridgeClientError(f"Failed to contact Unity bridge at {url}: {exc}") from exc
+        response: httpx.Response | None = None
+        for attempt in range(2):
+            headers = self._auth_headers()
+            url = f"{self._bridge_url}{path}"
+            try:
+                with httpx.Client(timeout=self.config.timeout_seconds) as client:
+                    response = client.request(method, url, headers=headers, json=payload)
+            except httpx.HTTPError as exc:
+                if attempt == 0 and self._reload_session_file():
+                    continue
+                # Never echo auth headers or token values in error messages.
+                raise BridgeClientError(f"Failed to contact Unity bridge at {url}: {exc}") from exc
 
+            if response.status_code == 401 and attempt == 0 and self._reload_session_file():
+                continue
+            break
+
+        assert response is not None
         try:
             body = response.json()
         except ValueError as exc:
@@ -504,7 +573,18 @@ class UnityBridgeClient:
 
         simulated_extra_queued: dict[int, int] = {}
         simulated_upgrading: set[int] = set()
+        simulated_assigned_unit_ids: set[int] = set()
         map_half_extent = 120.0
+
+        def _claim_unit_ids(matched_units: list[dict[str, Any]], idx: int, label: str) -> None:
+            ids = [int(u["InstanceId"]) for u in matched_units if "InstanceId" in u]
+            if any(uid in simulated_assigned_unit_ids for uid in ids):
+                missing.append(
+                    f"Action {idx}: {label} already assigned by an earlier action in this plan; "
+                    "each unit/worker may only receive one order per plan"
+                )
+            else:
+                simulated_assigned_unit_ids.update(ids)
 
         def _deduct(cost: dict[str, Any], label: str, idx: int) -> None:
             nonlocal total_wood, total_iron, total_food, total_gold
@@ -667,6 +747,8 @@ class UnityBridgeClient:
                 ]
                 if not matched:
                     missing.append(f"Action {idx}: no alive friendly units matched UnitInstanceIds")
+                else:
+                    _claim_unit_ids(matched, idx, "unit(s)")
 
                 target_id = int(action["TargetEntityInstanceId"])
                 if target_id not in visible_enemy_ids:
@@ -682,6 +764,8 @@ class UnityBridgeClient:
                 ]
                 if not matched:
                     missing.append(f"Action {idx}: no alive friendly units matched UnitInstanceIds")
+                else:
+                    _claim_unit_ids(matched, idx, "unit(s)")
                 pos = action["TargetPosition"]
                 if abs(float(pos["x"])) > map_half_extent or abs(float(pos["z"])) > map_half_extent:
                     missing.append(f"Action {idx}: TargetPosition is outside map bounds")
@@ -694,6 +778,8 @@ class UnityBridgeClient:
                 ]
                 if not matched:
                     missing.append(f"Action {idx}: no alive friendly units matched UnitInstanceIds")
+                else:
+                    _claim_unit_ids(matched, idx, "unit(s)")
 
             elif a_type == "AssignWorkersToResource":
                 res_type = action["ResourceType"]
@@ -705,6 +791,8 @@ class UnityBridgeClient:
                 ]
                 if not matched_workers or remaining_workers <= 0:
                     missing.append(f"Action {idx}: no available worker in UnitInstanceIds")
+                else:
+                    _claim_unit_ids(matched_workers, idx, "worker(s)")
                 has_node = any(
                     r.get("ResourceType") == res_type and int(r.get("Remaining", 0)) > 0
                     for r in snap["DiscoveredResources"]
@@ -723,6 +811,8 @@ class UnityBridgeClient:
                 ]
                 if not matched_workers or remaining_workers <= 0:
                     missing.append(f"Action {idx}: no available worker in UnitInstanceIds")
+                else:
+                    _claim_unit_ids(matched_workers, idx, "worker(s)")
                 has_farm = any(
                     b.get("Type") == "Farm"
                     and b.get("IsConstructed", False)

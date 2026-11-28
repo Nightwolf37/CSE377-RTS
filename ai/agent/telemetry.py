@@ -30,10 +30,8 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(sk-ant-[A-Za-z0-9_-]{8,})\b"),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{12,})\b"),
     re.compile(r"\b(AIza[0-9A-Za-z_-]{16,})\b"),
-    re.compile(r"\b(jev_[A-Za-z0-9_-]{8,})\b", re.I),
-    re.compile(r"\b(ts_[A-Za-z0-9_-]{10,})\b", re.I),
     re.compile(
-        r"((?:JEV_API_KEY|TYPESAFE_API_KEY|LLM_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|"
+        r"((?:LLM_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|"
         r"ANTHROPIC_API_KEY|UNITY_BRIDGE_TOKEN)\s*[:=]\s*)([^\s,;\"']+)",
         re.I,
     ),
@@ -100,12 +98,12 @@ class TelemetryLogger:
         turn_id: str,
         prompt: str,
         llm_provider: str,
-        jev_ms: float,
+        laya_ms: float,
         mcp_ms: float,
         llm_ms: float,
         total_ms: float,
-        jev_intent: str,
-        jev_recommended_tools: list[str] | tuple[str, ...],
+        intent: str,
+        recommended_tools: list[str] | tuple[str, ...],
         actual_mcp_tools: list[str],
         escalation_action: str,
         guardrail_conf: float,
@@ -123,7 +121,7 @@ class TelemetryLogger:
         plan_id: str | None = None,
         extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Log a single commander turn containing all Section 4.5 metrics."""
+        """Log a single commander turn containing latency, routing, confidence, and safety metrics."""
         record: dict[str, Any] = {
             "event_type": "commander_turn",
             "turn_id": turn_id,
@@ -132,14 +130,14 @@ class TelemetryLogger:
             "llm_provider": llm_provider,
             "plan_id": plan_id,
             "latency_ms": {
-                "jev_ms": round(float(jev_ms), 3),
+                "laya_ms": round(float(laya_ms), 3),
                 "mcp_ms": round(float(mcp_ms), 3),
                 "llm_ms": round(float(llm_ms), 3),
                 "total_ms": round(float(total_ms), 3),
             },
             "routing": {
-                "jev_intent": jev_intent,
-                "jev_recommended_tools": list(jev_recommended_tools),
+                "intent": intent,
+                "recommended_tools": list(recommended_tools),
                 "actual_mcp_tools": list(actual_mcp_tools),
                 "escalation_action": escalation_action,
             },
@@ -194,7 +192,7 @@ class TelemetryLogger:
         return self._append(record)
 
     def read_records(self) -> list[dict[str, Any]]:
-        """Read all logged JSONL entries (useful for tests and Phase 7 evaluation)."""
+        """Read all logged JSONL entries (useful for tests and evaluation)."""
         if not self.log_path.is_file():
             return []
         records: list[dict[str, Any]] = []

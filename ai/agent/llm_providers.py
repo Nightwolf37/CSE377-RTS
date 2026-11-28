@@ -409,7 +409,7 @@ class OllamaLlmClient:
         *,
         model: str = "qwen2.5:7b",
         host: str = "http://127.0.0.1:11434",
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 120.0,
     ) -> None:
         self.model = model
         self._url = f"{host.rstrip('/')}/api/chat"
@@ -422,8 +422,11 @@ class OllamaLlmClient:
     ) -> LlmTurnOutput:
         ollama_msgs: list[dict[str, Any]] = []
         for msg in messages:
-            entry: dict[str, Any] = {"role": msg["role"], "content": str(msg.get("content", ""))}
-            if msg["role"] == "assistant" and msg.get("tool_calls"):
+            role = msg["role"]
+            entry: dict[str, Any] = {"role": role, "content": str(msg.get("content", ""))}
+            if role == "tool" and msg.get("name"):
+                entry["tool_name"] = str(msg["name"])
+            if role == "assistant" and msg.get("tool_calls"):
                 entry["tool_calls"] = [
                     {"function": {"name": tc["name"], "arguments": tc["arguments"]}}
                     for tc in msg["tool_calls"]
@@ -434,6 +437,7 @@ class OllamaLlmClient:
             "model": self.model,
             "messages": ollama_msgs,
             "stream": False,
+            "options": {"temperature": 0.1},
         }
         if tools:
             payload["tools"] = [
@@ -470,6 +474,37 @@ class OllamaLlmClient:
                     arguments=_safe_json_loads(fn.get("arguments")),
                 )
             )
+        if not calls and tools and text:
+            # Llama 3.1 via Ollama occasionally emits raw {"name": ..., "parameters": ...} in content.
+            allowed_names = {t.name for t in tools}
+            decoder = json.JSONDecoder()
+            idx = 0
+            while idx < len(text):
+                brace = text.find("{", idx)
+                if brace < 0:
+                    break
+                try:
+                    obj, end = decoder.raw_decode(text, brace)
+                except json.JSONDecodeError:
+                    idx = brace + 1
+                    continue
+                idx = end
+                if (
+                    isinstance(obj, dict)
+                    and isinstance(obj.get("name"), str)
+                    and obj["name"] in allowed_names
+                    and ("parameters" in obj or "arguments" in obj)
+                ):
+                    raw_args = obj.get("parameters") if "parameters" in obj else obj.get("arguments")
+                    calls.append(
+                        ToolCall(
+                            id=f"call_{uuid.uuid4().hex[:8]}",
+                            name=obj["name"],
+                            arguments=_safe_json_loads(raw_args),
+                        )
+                    )
+            if calls:
+                text = ""
         return LlmTurnOutput(text=text, tool_calls=calls, provider=self.provider, model=self.model)
 
 
@@ -477,7 +512,7 @@ class MockToolCallingLlmClient:
     """Deterministic multi-turn tool-calling LLM for offline CI & CSE-377 evaluation.
 
     Exercises the full MCP tool-calling contract:
-    - Round 1: calls the minimal Jev-allowed MCP inspection/RAG tools.
+    - Round 1: calls the minimal router-allowed MCP inspection/RAG tools.
     - Round 2: constructs candidate RTS actions from real MCP tool observations and
       calls `estimate_plan_cost(actions)` before finalizing.
     - Round 3: emits concise strategic reasoning + schema-valid `ActionPlan` JSON

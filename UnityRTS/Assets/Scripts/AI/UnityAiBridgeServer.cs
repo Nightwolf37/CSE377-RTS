@@ -197,17 +197,52 @@ namespace RTS.AI
         {
             if (isRunning) return;
 
-            int targetPort = ResolveConfiguredPort();
+            int preferredPort = ResolveConfiguredPort();
             GenerateSessionToken();
 
             cts = new CancellationTokenSource();
-            listener = new TcpListener(IPAddress.Loopback, targetPort);
-            listener.Start();
+            bool boundPreferredPort = false;
+            int boundPort = preferredPort;
 
-            ListeningPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            try
+            {
+                listener = new TcpListener(IPAddress.Loopback, preferredPort);
+                listener.Start();
+                boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+                boundPreferredPort = (preferredPort == 0) || (boundPort == preferredPort);
+            }
+            catch (SocketException ex)
+            {
+                try { listener?.Stop(); } catch { }
+                listener = null;
+
+                // In Multiplayer Play Mode (MPPM), two Unity instances share one machine.
+                // Fall back to the next free loopback port without clobbering the primary 8765 session file.
+                try
+                {
+                    listener = new TcpListener(IPAddress.Loopback, 0);
+                    listener.Start();
+                    boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+                    Debug.LogWarning(
+                        $"[UnityAiBridgeServer] Port {preferredPort} is already in use ({ex.SocketErrorCode}); " +
+                        $"bound secondary MPPM instance to 127.0.0.1:{boundPort}.");
+                }
+                catch (Exception fallbackEx)
+                {
+                    Debug.LogError($"[UnityAiBridgeServer] Failed to start loopback bridge: {fallbackEx.Message}");
+                    try { cts?.Dispose(); } catch { }
+                    cts = null;
+                    return;
+                }
+            }
+
+            ListeningPort = boundPort;
             isRunning = true;
 
-            WriteSessionFile(ListeningPort);
+            WriteSessionFile(ListeningPort, usePrimarySessionFileName: boundPreferredPort);
+            Debug.Log(
+                $"[UnityAiBridgeServer] Listening on http://127.0.0.1:{ListeningPort} " +
+                $"(session file: {sessionFilePath ?? "none"})");
 
             var token = cts.Token;
             acceptLoopTask = Task.Run(() => AcceptLoopAsync(token), token);
@@ -289,7 +324,7 @@ namespace RTS.AI
             return true;
         }
 
-        private void WriteSessionFile(int boundPort)
+        private void WriteSessionFile(int boundPort, bool usePrimarySessionFileName = true)
         {
             var payload = new
             {
@@ -300,11 +335,14 @@ namespace RTS.AI
                 startedUtc = DateTime.UtcNow.ToString("O")
             };
             string json = JsonConvert.SerializeObject(payload, Formatting.Indented);
+            string fileName = usePrimarySessionFileName
+                ? "unity_bridge_session.json"
+                : $"unity_bridge_session_{boundPort}.json";
 
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrWhiteSpace(localAppData))
             {
-                string primaryPath = Path.Combine(localAppData, "CSE377-RTS", "unity_bridge_session.json");
+                string primaryPath = Path.Combine(localAppData, "CSE377-RTS", fileName);
                 if (TryWriteSessionFile(primaryPath, json))
                 {
                     sessionFilePath = primaryPath;
@@ -312,7 +350,7 @@ namespace RTS.AI
                 }
             }
 
-            string fallbackPath = Path.Combine(Path.GetTempPath(), "CSE377-RTS", "unity_bridge_session.json");
+            string fallbackPath = Path.Combine(Path.GetTempPath(), "CSE377-RTS", fileName);
             if (TryWriteSessionFile(fallbackPath, json))
             {
                 sessionFilePath = fallbackPath;
@@ -328,11 +366,15 @@ namespace RTS.AI
                 {
                     Directory.CreateDirectory(dir);
                 }
-                File.WriteAllText(path, content, Encoding.UTF8);
+                string tmpPath = path + "." + Process.GetCurrentProcess().Id + ".tmp";
+                File.WriteAllText(tmpPath, content, new UTF8Encoding(false));
+                File.Copy(tmpPath, path, overwrite: true);
+                try { File.Delete(tmpPath); } catch { }
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                Debug.LogWarning($"[UnityAiBridgeServer] Failed to write session file '{path}': {ex.Message}");
                 return false;
             }
         }
@@ -344,7 +386,17 @@ namespace RTS.AI
             {
                 if (File.Exists(sessionFilePath))
                 {
-                    File.Delete(sessionFilePath);
+                    // Only delete if this file still belongs to our session token (prevents MPPM races).
+                    bool ownsFile = string.IsNullOrEmpty(sessionToken);
+                    if (!ownsFile)
+                    {
+                        string existing = File.ReadAllText(sessionFilePath, Encoding.UTF8);
+                        ownsFile = existing.Contains(sessionToken, StringComparison.Ordinal);
+                    }
+                    if (ownsFile)
+                    {
+                        File.Delete(sessionFilePath);
+                    }
                 }
             }
             catch

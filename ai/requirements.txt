@@ -26,6 +26,10 @@ python-dotenv==1.2.4
 # Local LLM Client (Phase 5, optional runtime)
 ollama==0.6.3
 
-# Testing (install when online; ai/tests/test_rag.py uses stdlib unittest.TestCase
-# and runs offline via `python -m unittest ai/tests/test_rag.py` or `pytest`)
+# Testing (install when online; unit tests use stdlib unittest.TestCase)
 pytest>=8.0.0
+
+# Optional PyTorch acceleration for Laya LeJEPA (Python 3.10-3.13; pure-Python
+# LeJEPA fallback in ai/laya/laya_core.py runs automatically when torch is absent)
+# torch>=2.2.0
+# numpy>=1.26.0

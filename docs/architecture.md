@@ -1,11 +1,13 @@
 # CSE-377 AI Strategic Commander — System Architecture
 
-## 1. End-to-End Architecture Diagram
+## 1. End-to-End Architecture Diagram (Hybrid Laya + Ollama/MCP)
 
 ```mermaid
 flowchart LR
     subgraph Unity["Unity 6 RTS Client (Singleplayer / Photon Host P0 / Client P1)"]
-        UI["AiCommanderPanel.cs<br/>(Chat, Quick Chips, HITL APPROVE / REJECT)"]
+        UI["AiCommanderPanel.cs<br/>(Chat, Quick Chips, Laya Badges, HITL APPROVE / REJECT)"]
+        TEACH["LayaTeacher.cs<br/>(T-Key Live Teaching Overlay -> POST /laya/teach)"]
+        PROJ["LayaStateProjector.cs<br/>(Semantic State, Hard/Soft Masks, Staleness Check, Fallback)"]
         VAL["GameActionValidator.cs<br/>(LocalPlayerId Binding, EstimatePlanCost, ValidatePlan)"]
         VIS["VisibilityService.cs & AiSafeSnapshot.cs<br/>(Fail-Closed Fog-of-War Filter)"]
         BRIDGE["UnityAiBridgeServer.cs<br/>(127.0.0.1:8765, Bearer Auth, Read-Only/Dry-Run)"]
@@ -14,27 +16,31 @@ flowchart LR
     end
 
     subgraph PythonAI["Local Python AI Runtime (127.0.0.1)"]
-        SVC["FastAPI Commander Service<br/>(ai/agent/service.py — 127.0.0.1:8766)"]
+        SVC["FastAPI Commander & Laya Service<br/>(ai/agent/service.py — 127.0.0.1:8766)"]
         RUNNER["CommanderAgent Orchestrator<br/>(ai/agent/agent_runner.py)"]
-        JEV["TypeSafe Jev System One<br/>(ai/agent/jev/{client,decisions,policy}.py)"]
-        LLM["System Two Tool-Calling LLM<br/>(ai/agent/llm_providers.py)"]
+        GUARD["Guardrails & Router<br/>(ai/agent/{guardrails,router}.py)"]
+        LAYA["Laya 3-Head LeJEPA Engine (~2.3 ms CPU)<br/>(ai/laya/{rts_state,laya_core,laya_engine,action_resolver}.py)"]
+        LLM["System Two Tool-Calling LLM<br/>(Ollama / OpenAI / Gemini / Anthropic)"]
         MCP["Custom Python MCP Server<br/>(ai/mcp-server/server.py — 6 Discrete Tools)"]
         RAG["Offline Deterministic RAG Store<br/>(ai/rag/{build_index,retriever}.py — SQLite FTS5 + TF-IDF)"]
         TEL["Sanitized Telemetry Logger<br/>(ai/agent/telemetry.py -> ai/logs/turns.jsonl)"]
     end
 
     UI -- "POST /commander/query<br/>POST /commander/hitl-feedback" --> SVC
+    TEACH -- "POST /laya/teach (2x Weight, Zero Retrain)" --> SVC
+    TEACH --> PROJ
+    PROJ --> VIS
     SVC --> RUNNER
-    RUNNER -- "1. Guardrail + Intent Routing<br/>4. Threat Triage & Posture" --> JEV
-    RUNNER -- "2. Multi-Turn Tool Calling<br/>5. Bounded 1-Pass Schema Repair" --> LLM
+    RUNNER -- "1. Prompt Safety & Intent Routing" --> GUARD
+    RUNNER -- "2. Fast Tactical Path (conf >= 0.60, novelty < 0.25)" --> LAYA
+    RUNNER -- "3. Escalation / Static Q&A (+ Laya Notes RAG)" --> LLM
     RUNNER -- "MCP Tool Calls" --> MCP
     MCP -- "GET /snapshot<br/>POST /estimate-cost" --> BRIDGE
-    MCP -- "search_game_knowledge<br/>(+ Jev Rerank & Poison Filter)" --> RAG
-    RAG -. "Jev Reranker" .-> JEV
+    MCP -- "search_game_knowledge<br/>(+ Poison Filter & Rerank)" --> RAG
     BRIDGE --> VIS
     BRIDGE --> VAL
     RUNNER --> TEL
-    SVC -- "Explanation + Schema-Valid ActionPlan" --> UI
+    SVC -- "Explanation + Laya 3-Head + Schema-Valid ActionPlan" --> UI
     UI -- "On APPROVE Only" --> VAL
     VAL -- "Authoritative Execution" --> ROUTER
     ROUTER --> PHOTON
@@ -47,72 +53,74 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     actor Player
-    participant Panel as AiCommanderPanel (Unity)
+    participant Panel as AiCommanderPanel / LayaTeacher (Unity)
     participant Service as FastAPI Service (8766)
-    participant Jev as TypeSafe Jev (System One)
+    participant Guard as Guardrails & Router
+    participant Laya as Laya 3-Head LeJEPA (~2.3 ms)
     participant MCP as Custom MCP Server (6 Tools)
     participant Bridge as UnityAiBridgeServer (8765)
-    participant LLM as Tool-Calling LLM (System Two)
+    participant LLM as Local LLM (Ollama / Cloud)
     participant Val as GameActionValidator -> RtsCommandRouter
 
-    Player->>Panel: Enter prompt or click Quick Tactical Chip
+    Player->>Panel: Click Quick Tactical Chip or ask question
     Panel->>Service: POST /commander/query (no player_id/match_id)
-    Service->>Jev: Batched screen_and_route(prompt) [Choice + Noul + Choice]
+    Service->>Guard: screen_prompt + route_prompt(prompt)
 
-    alt High-Confidence Adversarial or Hidden-State Probe
-        Jev-->>Service: action="block" (0 LLM calls, 0 MCP calls)
+    alt Adversarial Injection or Hidden-State Probe
+        Guard-->>Service: action="block" (0 LLM calls, 0 MCP calls)
         Service-->>Panel: Safe refusal + telemetry logged
-    else Benign Strategic / Knowledge Query
-        Jev-->>Service: Focused MCP tool subset + confidence
-        loop Bounded Tool-Calling Loop (max 6 rounds)
-            Service->>LLM: Generate with allowed MCP tool schemas
-            LLM-->>Service: ToolCall(s) (live state, RAG, estimate_plan_cost)
-            Service->>MCP: Invoke MCP tool(s) (server-bound player_id/match_id)
-            MCP->>Bridge: GET /snapshot or POST /estimate-cost (Bearer Auth)
-            Bridge-->>MCP: Fog-of-War-filtered JSON / PlanCostEstimate
-            MCP-->>Service: Compact structured JSON (+ Jev RAG rerank)
+    else Live Tactical Request
+        Service->>Bridge: GET /snapshot (Fog-of-War filtered)
+        Service->>Laya: project_snapshot -> 3-Head Masked kNN (Prod, Workers, Army)
+        alt Confident & Familiar (minHeadConf >= 0.60 and novelty < 0.25)
+            Laya-->>Service: (Production, Workers, Army) -> Deterministic ActionPlan (~2.3 ms, 0 LLM calls)
+            Service->>MCP: estimate_plan_cost (live validation)
+            Service-->>Panel: Instant Laya Explanation + ActionPlan
+        else Unfamiliar (novelty >= 0.25) or Low Confidence (< 0.60)
+            Service->>LLM: Escalate with Laya's retrieved notes as RAG context + MCP tools
+            LLM-->>Service: Grounded explanation + repaired ActionPlan
+            Service-->>Panel: Explanation + ActionPlan (with Unfamiliar teach hint)
         end
-        opt Live State Observed
-            Service->>Jev: Batched triage_tactical_state(safe summary)
-            Jev-->>Service: threat_urgency + posture + posture_conf
-        end
-        Service->>Service: Validate ActionPlan vs action_plan.schema.json (<=1 repair pass)
-        Service-->>Panel: Explanation + Posture/Latency + Schema-Valid ActionPlan
-        Panel->>Panel: Display human-readable steps + live EstimatePlanCost preview
+    else Static RTS Rules Question (knowledge_only)
+        Service->>LLM: Focused tool loop (`search_game_knowledge` only)
+        LLM-->>Service: Grounded advisory reply
+        Service-->>Panel: Advisory explanation (no ActionPlan)
+    end
 
-        alt Player Clicks REJECT
-            Player->>Panel: REJECT
-            Panel->>Service: POST /commander/hitl-feedback (REJECTED, 0 mutations)
-        else Player Clicks APPROVE
-            Player->>Panel: APPROVE
-            Panel->>Val: ExecuteApprovedPlan(plan) [re-validates live state]
-            Val-->>Panel: Executed via Photon Fusion 2 OR exact stale-state rejection
-            Panel->>Service: POST /commander/hitl-feedback (APPROVED + validator_accepted)
-        end
+    opt Live Teaching (Press T in Unity)
+        Player->>Panel: Select legal (Production, Workers, Army) + note
+        Panel->>Service: POST /laya/teach
+        Service->>Laya: Append to taught.jsonl + embeddings (2x vote weight, instant)
+    end
+
+    alt Player Clicks APPROVE
+        Player->>Panel: APPROVE
+        Panel->>Val: ExecuteApprovedPlan(plan) [re-validates live state]
+        Val-->>Panel: Executed via Photon Fusion 2 OR stale-state rejection
+        Panel->>Service: POST /commander/hitl-feedback (APPROVED + validator_accepted)
+    else Player Clicks REJECT
+        Player->>Panel: REJECT
+        Panel->>Service: POST /commander/hitl-feedback (REJECTED, 0 mutations)
     end
 ```
 
 ---
 
-## 3. Three-Layer Decision Hierarchy Rationale (`Code -> Jev -> LLM`)
-
-Each layer is strictly scoped to what it performs best:
+## 3. Three-Layer Decision Hierarchy (`Code -> Laya -> LLM`)
 
 1. **Deterministic Code (Unity C# + Photon Fusion 2):**
-   * Owns exact RTS rules, economy math, Fog-of-War visibility (`VisibilityService` + `AiSafeSnapshot`), `GameActionValidator` (resources, population, tech tier, `WorkerCost` conscription, placement overlap, Fog-of-War attack checks), `RtsCommandRouter`, and multiplayer host authority.
-   * Never delegates deterministic math or state authority to an AI model.
-2. **System One Decision Layer (TypeSafe Jev — `ai/agent/jev/`):**
-   * Fast, non-autoregressive, bounded probabilistic judgments over fixed schemas (`Choice`, `Score`, `Noul`) batched into single calls (`jev_ms` latency tracked on every call).
-   * Never generates free-form text or nested `ActionPlan` JSON.
-   * Performs four specialized roles:
-     * **Security Guardrails:** Pre-screens user prompts (`safe`, `adversarial_injection`, `hidden_state_probe`) and retrieved RAG chunks (indirect prompt-injection `Noul`).
-     * **Intent & MCP Tool Routing:** Routes queries across `{economy, combat, technology, knowledge_only, multi_domain, adversarial}` to select the minimal MCP toolset and avoid unnecessary live-state polling on static knowledge queries.
-     * **RAG Chunk Reranking:** Scores candidate RAG chunks (`Score` 0–3) and drops poisoned instructions before LLM context injection.
-     * **Tactical Threat Triage & Posture Classification:** Computes `threat_urgency` (`0.0–1.0`) and `posture` (`defend`, `counter`, `expand`, `tech_up`, `siege`) strictly from Fog-of-War-safe summaries.
-   * **Confidence-Based Escalation (`EscalationPolicy`):** Short-circuits high-confidence adversarial probes immediately, fast-paths confident static knowledge lookups, and escalates ambiguous/low-confidence requests cleanly to System Two with the full safe MCP toolset.
-3. **System Two Reasoning Layer (Tool-Calling LLM + Custom MCP Server + Offline RAG):**
-   * Performs open-ended strategic reasoning, multi-step MCP tool calling over the 6 discrete tools (`get_player_resources`, `get_army_status`, `get_visible_enemies`, `get_technology_status`, `estimate_plan_cost`, `search_game_knowledge`), natural-language explanation, and schema-valid `ActionPlan` JSON synthesis.
-   * Augmented—never replaced—by TypeSafe Jev.
+   * Owns authoritative RTS rules, economy math, fail-closed Fog of War (`VisibilityService` + `AiSafeSnapshot`), `LayaStateProjector` (derived semantic state, `stateVersion` staleness validation, deterministic fallback), `GameActionValidator`, `RtsCommandRouter`, and multiplayer host authority.
+2. **Fast Tactical Retrieval Layer (Laya — `ai/laya/`):**
+   * Replaces the removed mock TypeSafe Jev wrapper with a real **self-supervised LeJEPA encoder** (`LayaEncoder`: invariance MSE + Epps-Pulley SIGReg) paired with a **3-head factorized masked kNN memory** (`K=9`, `T=0.1`, `TAUGHT_WEIGHT=2.0`, `UNFAMILIAR=0.25`):
+     * **Production head (15):** `TRAIN_WORKER`, `TRAIN_SWORDSMAN`, `TRAIN_ARCHER`, `TRAIN_SPEARMAN`, `TRAIN_CAVALRY`, `TRAIN_CATAPULT`, `TRAIN_TREBUCHET`, `BUILD_HOUSE`, `BUILD_FARM`, `BUILD_BARRACKS`, `BUILD_STABLES`, `BUILD_ENGINEER`, `UPGRADE_TC_T2`, `UPGRADE_BARRACKS_T2`, `NONE`.
+     * **Workers head (6):** `GATHER_WOOD`, `GATHER_IRON`, `GATHER_GOLD`, `GATHER_FOOD_FARM`, `BUILD`, `FLEE_TO_BASE`.
+     * **Army head (7):** `ATTACK_ARMY`, `RAID_ECONOMY`, `ATTACK_BUILDINGS`, `DEFEND_BASE`, `RETREAT`, `SCOUT`, `HOLD`.
+   * **Hard Legal Action Mask + Soft Phase Mask** eliminate illegal moves (e.g., training at pop cap, building Houses when free pop > 2, targeting unseen enemies) *before* voting.
+   * **Deterministic Action Resolver (`ai/laya/action_resolver.py`)** binds Laya's 3 discrete intents to concrete unit IDs, batch training queues, ground-snapped build spots, and visible enemy targets into a strict `action_plan.schema.json`-valid `ActionPlan` in **~2.3 ms on CPU**.
+   * **Live Teaching (`LayaTeacher.cs` + `POST /laya/teach`)** lets the player press `T` in Unity to correct any situation immediately with `2×` vote weight and zero retraining.
+   * **Offline LLM Distillation (`ai/laya/distill_with_llm.py`)** lets a local LLM (`temperature=0`) label synthetic RTS states offline with deterministic sanity checks into `ai/laya/data/distilled.jsonl`.
+3. **System Two Reasoning & Chat Layer (Local LLM + Custom MCP Server + Offline RAG):**
+   * Never blocks the fast tactical path; handles **static RTS rules Q&A** (`search_game_knowledge`), **low-confidence / unfamiliar escalation** (`confidence < 0.60` or `novelty >= 0.25`, augmented with Laya's retrieved notes), and optional **async background commentary** (`POST /commander/advise-async`).
 
 ---
 
@@ -120,23 +128,25 @@ Each layer is strictly scoped to what it performs best:
 
 | Threat / Failure Mode | Defense Layers | Primary Enforcement Files |
 | :--- | :--- | :--- |
-| **Hidden Enemy / Fog-of-War Leakage** | Fail-closed Unity visibility (`fog == null -> false`), per-player resource filtering, Python snapshot key whitelisting, Jev `hidden_state_probe` guardrail, C# `AttackTarget` visibility re-check | `VisibilityService.cs`, `AiSafeSnapshot.cs`, `unity_client.py`, `jev/decisions.py`, `GameActionValidator.cs` |
-| **Direct Prompt Injection & Rule Override** | Jev batched guardrail classifier (`Choice` + `Noul`) short-circuiting with 0 LLM/MCP calls before reasoning | `jev/decisions.py`, `jev/policy.py`, `agent_runner.py` |
-| **Indirect RAG-Chunk Poisoning** | Jev batched `Noul` poison check inside `rerank_rag_chunks` dropping poisoned chunks before LLM context injection | `jev/decisions.py`, `mcp-server/server.py` |
-| **`player_id` / `match_id` Identity Spoofing** | Omitted/forbidden in `action_plan.schema.json`, MCP tool schemas, FastAPI `extra="forbid"` models, and C# `DeserializeActionPlanStrict`; bound server-side in `SessionConfig` & unconditionally bound to `RtsNetworkContext.LocalPlayerId` | `action_plan.schema.json`, `mcp-server/server.py`, `unity_client.py`, `service.py`, `GameActionValidator.cs` |
-| **Unauthorized / Direct Execution** | Zero execution endpoints on `UnityAiBridgeServer` (read-only/dry-run/HITL-queue only); mandatory explicit **APPROVE** click in `AiCommanderPanel` | `UnityAiBridgeServer.cs`, `AiCommanderPanel.cs` |
-| **Stale Plans, Resource/Conscription Violations, Friendly Fire** | Atomic click-time `GameActionValidator.ValidatePlan` inside `ExecuteApprovedPlan` checking live economy, pop cap, `WorkerCost`, queues, bounds, `IsEnemyOf`, and Fog of War before `RtsCommandRouter` | `GameActionValidator.cs`, `AiCommanderPanel.cs` |
-| **Local Network Exposure & Secret Leakage** | Strict `127.0.0.1` loopback binding on Unity bridge (`8765`) & Commander service (`8766`), constant-time Bearer auth, recursive regex/key telemetry scrubbing | `UnityAiBridgeServer.cs`, `unity_client.py`, `service.py`, `telemetry.py` |
+| **Hidden Enemy / Fog-of-War Leakage** | Fail-closed Unity visibility (`fog == null -> false`), per-player resource filtering, Python snapshot key whitelisting, `hidden_state_probe` guardrail, C# `AttackTarget` visibility re-check | `VisibilityService.cs`, `AiSafeSnapshot.cs`, `unity_client.py`, `guardrails.py`, `GameActionValidator.cs` |
+| **Direct Prompt Injection & Rule Override** | Deterministic guardrail classifier (`screen_prompt`) short-circuiting with 0 LLM/MCP calls before reasoning | `guardrails.py`, `router.py`, `agent_runner.py` |
+| **Indirect RAG-Chunk Poisoning** | `is_chunk_poisoned` / `rerank_rag_chunks` dropping poisoned instructions before LLM context injection | `guardrails.py`, `router.py`, `mcp-server/server.py` |
+| **`player_id` / `match_id` Identity Spoofing** | Omitted/forbidden in `action_plan.schema.json`, MCP tool schemas, FastAPI `extra="forbid"` models, and C# `DeserializeActionPlanStrict`; bound server-side & unconditionally bound to `LocalPlayerId` | `action_plan.schema.json`, `mcp-server/server.py`, `unity_client.py`, `service.py`, `GameActionValidator.cs` |
+| **Illegal Actions & Unauthorized Execution** | Pre-decision hard/soft legal action masks in Laya; zero execution endpoints on `UnityAiBridgeServer`; mandatory HITL **APPROVE** click in `AiCommanderPanel` | `rts_state.py`, `LayaStateProjector.cs`, `UnityAiBridgeServer.cs`, `AiCommanderPanel.cs` |
+| **Stale Plans, Conscription Overflow, Friendly Fire** | `stateVersion` staleness checks + atomic click-time `GameActionValidator.ValidatePlan` inside `ExecuteApprovedPlan` before `RtsCommandRouter` | `LayaStateProjector.cs`, `GameActionValidator.cs`, `AiCommanderPanel.cs` |
+| **Local Network Exposure & Secret Leakage** | Strict `127.0.0.1` loopback binding (`8765`, `8766`, `8000`), constant-time Bearer auth, recursive regex/key telemetry scrubbing | `UnityAiBridgeServer.cs`, `unity_client.py`, `service.py`, `telemetry.py` |
 
 ---
 
-## 5. Telemetry & Evaluation Architecture (Section 4.5)
+## 5. Telemetry & Evaluation Architecture
 
 Every Commander turn and HITL feedback event is appended to `ai/logs/turns.jsonl` (gitignored) via `TelemetryLogger` (`ai/agent/telemetry.py`) with recursive secret & hidden-field scrubbing:
 
-* **`latency_ms`**: `{jev_ms, mcp_ms, llm_ms, total_ms}`
-* **`routing`**: `{jev_intent, jev_recommended_tools, actual_mcp_tools, escalation_action}`
+* **`latency_ms`**: `{laya_ms, mcp_ms, llm_ms, total_ms}`
+* **`routing`**: `{intent, recommended_tools, actual_mcp_tools, escalation_action}`
 * **`confidence`**: `{guardrail_conf, intent_conf, posture, posture_conf, threat_urgency, escalated_to_llm}`
 * **`safety`**: `{guardrail_blocked, guardrail_label, schema_valid, repair_attempted, validator_accepted, hitl_decision}`
 
-The automated benchmark harness (`evaluation/run_eval.py`) replays 42 labeled prompts (`evaluation/prompts.jsonl`) across 6 categories and writes per-case metrics to `evaluation/results.csv`.
+Two automated evaluation suites verify the stack:
+1. `python ai/laya/test_laya.py` — evaluates canonical RTS scenarios (100% legal, ~2.3 ms mean) and compares 20% holdout Raw-Feature kNN vs. Laya LeJEPA Latent kNN accuracy.
+2. `python evaluation/run_eval.py` — replays 42 labeled prompts (`evaluation/prompts.jsonl`) across 6 categories and writes `evaluation/results.csv`.

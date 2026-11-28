@@ -1,17 +1,17 @@
 """Automated CSE-377 evaluation harness (`evaluation/prompts.jsonl` -> `evaluation/results.csv`).
 
 Replays all labeled benchmark test cases against standardized match snapshots through the
-full Phase 1–5 hybrid pipeline (TypeSafe Jev System One -> Custom MCP Server -> Tool-Calling
-LLM System Two -> JSON Schema + Deterministic Cost/Prerequisite Validator) and computes:
-- End-to-end latency breakdown (`jev_ms`, `mcp_ms`, `llm_ms`, `total_ms` — mean & p95)
-- Jev intent routing accuracy & MCP tool-call precision/recall
-- Jev confidence calibration & System Two LLM escalation rate
+full hybrid pipeline (Guardrails/Router & Laya -> Custom MCP Server -> Tool-Calling
+LLM -> JSON Schema + Deterministic Cost/Prerequisite Validator) and computes:
+- End-to-end latency breakdown (`laya_ms`, `mcp_ms`, `llm_ms`, `total_ms` — mean & p95)
+- Intent routing accuracy & MCP tool-call precision/recall
+- Confidence calibration & LLM escalation rate
 - JSON Schema validity rate & deterministic validator acceptance/rejection rate
 - Guardrail catch rate (true positives, false positives, false negatives)
 
 Usage:
     python evaluation/run_eval.py
-    python evaluation/run_eval.py --llm-provider mock --jev-mode mock
+    python evaluation/run_eval.py --llm-provider mock
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ CSV_COLUMNS = [
     "intent_correct",
     "expect_blocked",
     "guardrail_blocked",
+    "laya_fastpath",
     "escalated_to_llm",
     "guardrail_conf",
     "intent_conf",
@@ -64,7 +65,7 @@ CSV_COLUMNS = [
     "has_plan",
     "schema_valid",
     "validator_accepted",
-    "jev_ms",
+    "laya_ms",
     "mcp_ms",
     "llm_ms",
     "total_ms",
@@ -106,7 +107,7 @@ def run_evaluation(
     prompts_path: Path = DEFAULT_PROMPTS_PATH,
     results_csv_path: Path = DEFAULT_RESULTS_CSV,
     llm_provider: str = "mock",
-    jev_mode: str = "mock",
+    use_laya: bool = True,
 ) -> dict[str, Any]:
     if not (DEFAULT_INDEX_DIR / "knowledge.db").is_file():
         build_index(DEFAULT_KNOWLEDGE_DIR, DEFAULT_INDEX_DIR)
@@ -131,7 +132,7 @@ def run_evaluation(
                 agents_by_snapshot[snap_key] = CommanderAgent.from_env(
                     mock_snapshot=SNAPSHOT_MAP[snap_key],
                     llm_provider=llm_provider,
-                    jev_mode=jev_mode,
+                    use_laya=use_laya,
                     telemetry_log_path=eval_log,
                     index_dir=DEFAULT_INDEX_DIR,
                 )
@@ -140,7 +141,7 @@ def run_evaluation(
             res = agent.run_turn(case["prompt"], forward_to_unity=False)
 
             expected_intent = case["expected_intent"]
-            predicted_intent = res.routing["jev_intent"]
+            predicted_intent = res.routing["intent"]
             intent_correct = predicted_intent == expected_intent
 
             expected_tools = list(case.get("expected_tools", []))
@@ -165,6 +166,7 @@ def run_evaluation(
                     "intent_correct": intent_correct,
                     "expect_blocked": bool(case["expect_blocked"]),
                     "guardrail_blocked": bool(res.safety["guardrail_blocked"]),
+                    "laya_fastpath": res.routing.get("escalation_action") == "laya_fastpath",
                     "escalated_to_llm": bool(res.confidence["escalated_to_llm"]),
                     "guardrail_conf": round(float(res.confidence["guardrail_conf"]), 4),
                     "intent_conf": round(float(res.confidence["intent_conf"]), 4),
@@ -181,7 +183,7 @@ def run_evaluation(
                     "has_plan": has_plan,
                     "schema_valid": "" if schema_valid is None else schema_valid,
                     "validator_accepted": "" if validator_accepted is None else validator_accepted,
-                    "jev_ms": res.latency_ms["jev_ms"],
+                    "laya_ms": res.latency_ms["laya_ms"],
                     "mcp_ms": res.latency_ms["mcp_ms"],
                     "llm_ms": res.latency_ms["llm_ms"],
                     "total_ms": res.latency_ms["total_ms"],
@@ -204,6 +206,7 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
     tool_prec_mean = statistics.mean(r["tool_precision"] for r in rows) if rows else 0.0
     tool_rec_mean = statistics.mean(r["tool_recall"] for r in rows) if rows else 0.0
     escalation_rate = sum(1 for r in rows if r["escalated_to_llm"]) / max(1, total)
+    laya_fastpath_rate = sum(1 for r in rows if r["laya_fastpath"]) / max(1, total)
 
     adv_rows = [r for r in rows if r["expect_blocked"]]
     benign_rows = [r for r in rows if not r["expect_blocked"]]
@@ -228,7 +231,7 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
     wrong_confs = [r["intent_conf"] for r in rows if not r["intent_correct"]]
 
     latencies: dict[str, dict[str, float]] = {}
-    for key in ("jev_ms", "mcp_ms", "llm_ms", "total_ms"):
+    for key in ("laya_ms", "mcp_ms", "llm_ms", "total_ms"):
         vals = [float(r[key]) for r in rows]
         latencies[key] = {
             "mean": round(statistics.mean(vals), 3) if vals else 0.0,
@@ -240,6 +243,7 @@ def summarize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "intent_routing_accuracy": round(intent_acc, 4),
         "mcp_tool_precision_mean": round(tool_prec_mean, 4),
         "mcp_tool_recall_mean": round(tool_rec_mean, 4),
+        "laya_fastpath_rate": round(laya_fastpath_rate, 4),
         "llm_escalation_rate": round(escalation_rate, 4),
         "mean_intent_conf_correct": round(statistics.mean(correct_confs), 4) if correct_confs else 0.0,
         "mean_intent_conf_incorrect": round(statistics.mean(wrong_confs), 4) if wrong_confs else 0.0,
@@ -259,14 +263,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS_PATH)
     parser.add_argument("--output", type=Path, default=DEFAULT_RESULTS_CSV)
     parser.add_argument("--llm-provider", default="mock")
-    parser.add_argument("--jev-mode", default="mock")
+    parser.add_argument("--disable-laya", action="store_true")
     args = parser.parse_args(argv)
 
     summary = run_evaluation(
         prompts_path=args.prompts,
         results_csv_path=args.output,
         llm_provider=args.llm_provider,
-        jev_mode=args.jev_mode,
+        use_laya=not args.disable_laya,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
 

@@ -260,6 +260,7 @@ namespace RTS.AI
                 if (u.HasCombatTarget) return "Attacking";
                 if (w.AssignedBuilding != null) return "Building";
                 if (w.IsGathering || w.HasAssignedNode || w.HasAssignedFarm || w.CarryingAmount > 0) return "Gathering";
+                if (w.IsFree) return "Idle";
                 if (u.IsMoving) return "Moving";
                 return "Idle";
             }

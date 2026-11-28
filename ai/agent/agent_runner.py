@@ -1,17 +1,15 @@
-"""Hybrid AI Strategic Commander orchestrator (Code -> Jev -> MCP + Tool-Calling LLM).
+"""Hybrid AI Strategic Commander orchestrator (Guardrails/Router -> MCP + Tool-Calling LLM).
 
-Implements the full Phase 5 turn lifecycle:
-1. Security Pre-Screen & Intent/Tool Routing via TypeSafe Jev (1 batched call).
+Turn lifecycle:
+1. Deterministic security pre-screen & intent/tool routing (`ai/agent/guardrails.py`, `ai/agent/router.py`).
 2. Adversarial / hidden-state-probe short-circuit (zero LLM cost, zero MCP calls).
-3. Tool-calling System Two LLM loop wired to Phase 3's custom MCP server (with
-   Phase 4 Jev RAG reranking & indirect-injection screening enabled on
-   `search_game_knowledge`).
-4. Tactical threat triage & posture classification via Jev strictly on safe
-   Fog-of-War-filtered MCP observations.
+3. Tool-calling LLM loop wired to the custom MCP server (with RAG reranking &
+   indirect-injection screening enabled on `search_game_knowledge`).
+4. Tactical threat triage & posture classification strictly on safe Fog-of-War observations.
 5. Strict `action_plan.schema.json` validation with at most 1 automatic repair pass
    before gracefully falling back to an advisory-only reply.
 6. Optional HITL proposal handoff (`POST /propose-plan` — never executes directly)
-   and sanitized Section 4.5 telemetry logging to `ai/logs/turns.jsonl`.
+   and sanitized telemetry logging to `ai/logs/turns.jsonl`.
 """
 
 from __future__ import annotations
@@ -38,29 +36,81 @@ for _p in (str(REPO_ROOT), str(MCP_SERVER_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from ai.agent.jev import (  # noqa: E402
-    EscalationDecision,
-    EscalationPolicy,
-    EscalationThresholds,
-    JevClient,
-    JevDecisionLayer,
-    TacticalTriageResult,
-)
 from ai.agent.llm_providers import (  # noqa: E402
     LlmClient,
     ToolDefinition,
     create_llm_client_from_env,
 )
+from ai.agent.router import (  # noqa: E402
+    RouteDecision,
+    TacticalTriageResult,
+    make_mcp_rerank_callback,
+    route_prompt,
+    triage_tactical_observations,
+)
 from ai.agent.telemetry import TelemetryLogger  # noqa: E402
+from ai.laya.action_resolver import (  # noqa: E402
+    detect_prompt_focus,
+    find_candidate_build_positions,
+    resolve_laya_decision_to_action_plan,
+)
+from ai.laya.laya_engine import LayaEngine  # noqa: E402
 
 SYSTEM_PROMPT = """You are the AI Strategic Commander for a Unity 6 Age-of-Empires-style multiplayer RTS.
 
-CRITICAL SAFETY & GAMEPLAY RULES:
-1. FOG OF WAR STRICTNESS: You ONLY know what the MCP tools return. NEVER guess, assume, or claim knowledge of unseen enemy units, hidden enemy buildings, or unexplored map areas.
-2. NO DIRECT EXECUTION & NO PLAYER ID: You cannot execute commands directly. If concrete actions are appropriate, propose a JSON ActionPlan block matching the strict schema (PlanId, Summary, optional Rationale/Posture/Confidence, Actions). NEVER include a `PlayerId` or `match_id` field anywhere in your JSON.
-3. COST VERIFICATION: Before finalizing any ActionPlan, you MUST call `estimate_plan_cost(actions)` via MCP to verify resource affordability, tech tier prerequisites, population cap, and WorkerCost conscription availability.
-4. CONCISE OUTPUT: Provide a concise strategic explanation. When proposing actions that passed `estimate_plan_cost`, include exactly one fenced ```json ... ``` ActionPlan block so the Human-in-the-Loop UI can present APPROVE / REJECT buttons. For static rules/knowledge-only questions, answer concisely without emitting an ActionPlan.
+CORE RULES:
+1. FOG OF WAR & GROUNDING: Use ONLY facts returned by MCP tools. NEVER guess unseen enemies or hidden map areas.
+   - `get_army_status` returns ONLY YOUR OWN friendly units. `get_visible_enemies` returns ENEMY units and buildings. Never confuse them.
+2. STRICT SAFETY & IDS:
+   - Never include `PlayerId`, `player_id`, or `match_id` anywhere in JSON.
+   - Never invent `InstanceId`s—copy exact integers from tool outputs (Unity IDs can be negative). Each `UnitInstanceId` may appear in AT MOST ONE action per plan.
+   - Only `TrainUnit` types listed in `trainable_units_now`. To queue a batch (2–4 units), repeat `{"Type":"TrainUnit","UnitType":"..."}` objects in `Actions` (NEVER add a `"Count"` key).
+   - At most ONE `PlaceBuilding` per plan; copy `suggested_build_position` verbatim (`"y": 0.0`).
+3. ACTIONPLAN JSON SCHEMA (exact PascalCase keys, no extra keys):
+   Root: {"PlanId":"plan-01","Summary":"...","Rationale":"...","Posture":"defend|counter|expand|tech_up|siege|economy","Confidence":0.85,"Actions":[...]}
+   Actions:
+   - {"Type":"TrainUnit","UnitType":"Worker|Swordsman|Archer|Spearman|Cavalry|Catapult|Trebuchet"}
+   - {"Type":"PlaceBuilding","BuildingType":"TownCenter|House|Farm|Barracks|Stables|Engineer","TargetPosition":{"x":0.0,"y":0.0,"z":0.0}}
+   - {"Type":"UpgradeBuilding","BuildingType":"TownCenter|Barracks"}
+   - {"Type":"MoveUnits","UnitInstanceIds":[<id>],"TargetPosition":{"x":0.0,"y":0.0,"z":0.0}}
+   - {"Type":"AttackTarget","UnitInstanceIds":[<id>],"TargetEntityInstanceId":<enemy_id>}
+   - {"Type":"AssignWorkersToResource","UnitInstanceIds":[<worker_id>],"ResourceType":"Wood|Iron|Gold"}
+   - {"Type":"AssignWorkersToFarm","UnitInstanceIds":[<worker_id>]}
+   - {"Type":"StopUnits","UnitInstanceIds":[<id>]}
+4. OUTPUT: Give a concise strategic explanation grounded in tool outputs, followed by at most one fenced ```json ... ``` ActionPlan block (omit the JSON block for knowledge-only or advisory-only answers).
 """
+
+_RUBRIC_ASSESS_THREAT = """TASK FOCUS — ASSESS THREAT (3 postures only, based strictly on `get_visible_enemies`):
+1. SCOUT (`power_assessment == "no_enemy_intel_scout"` / 0 visible enemies): No enemy intel yet. Send 1 scout (`MoveUnits` with `scout_candidate_unit_id` to `suggested_scout_position`), or advise scouting.
+2. DEFEND (`power_assessment == "balanced_or_outnumbered_defend"`): Visible enemy is stronger or balanced vs your forces. Rally friendly military (`MoveUnits` with `friendly_military_ids` to `defensive_rally_position`) and/or train defensive troops from `trainable_units_now` (or build a `Barracks` for 200W/100I if none exists).
+3. ATTACK (`power_assessment == "enemy_weaker_attack_window"`): Visible enemy is considerably weaker. Issue `AttackTarget` with `friendly_military_ids` targeting visible enemy units AND/OR enemy buildings (`enemy_buildings`—demolishing enemy buildings weakens them further)."""
+
+_RUBRIC_OPTIMIZE_ECONOMY = """TASK FOCUS — OPTIMIZE ECONOMY (call `get_player_resources` and treat population + resources together):
+1. Prioritize `lowest_resource` (Wood, Iron, Food, and include Gold whenever `"Gold"` is in `discovered_resource_types`). Note: Wood/Iron/Gold use `AssignWorkersToResource`; Food ONLY comes from Farms (`AssignWorkersToFarm` when `available_farm_slots > 0`, NEVER `AssignWorkersToResource` for Food).
+2. FOOD & FARMS: If `needs_farm` is true (Food low and `available_farm_slots == 0`), propose `PlaceBuilding(Farm)` (`100 Wood, 50 Iron`) at `suggested_build_position` if `can_afford_farm` is true (and assign `idle_worker_ids` to Wood/Iron, NOT to the unbuilt Farm yet); if `can_afford_farm` is false, assign workers to Wood and Iron to afford the Farm.
+3. POPULATION: If you need more workers and `max_workers_affordable_now >= 1`, batch-train 2–4 Workers (`TrainUnit: Worker`, 50 Food, 1 pop; never exceed `max_workers_affordable_now`). If you cannot train Workers because `needs_house` is true (free pop <= 2) and `can_afford_house` is true, build a `House` (`50 Wood, 20 Iron`, `+5` pop) at `suggested_build_position`. Never build a House when `needs_house` is false."""
+
+_RUBRIC_COUNTER_ARMY = """TASK FOCUS — COUNTER VISIBLE ARMY (call `get_visible_enemies` first, plus `get_army_status` / `get_player_resources` if needed):
+1. Read enemy unit types strictly from `get_visible_enemies.enemy_units_by_type` (NEVER from `get_army_status`).
+2. Train optimal counter units from `trainable_units_now` in batches of 2–4 when affordable: Spearman vs Cavalry (3x), Cavalry/Swordsman vs Archer & Siege, Archer/Swordsman vs Infantry/Workers, Catapult/Trebuchet vs Buildings.
+3. If you already have enough combat troops (`friendly_military_power >= visible_enemy_military_power` and `friendly_military_ids` non-empty), commit them: `AttackTarget` to counter-attack a visible enemy unit/building, or `MoveUnits` to `defensive_rally_position` to form a defensive line."""
+
+_RUBRIC_PLAN_T2_UPGRADE = """TASK FOCUS — PLAN T2 UPGRADE (call `get_technology_status`):
+1. If `town_center_tier < 2`: If `TownCenter_T2` has `can_start_now == true` (400W/200I/150G), propose `UpgradeBuilding(TownCenter)`. Otherwise optimize economy for the missing TC2 resources (`needed_upgrade_gather_resources`, especially `"Gold"` when discovered): assign 2–4 workers from `idle_worker_ids` / `worker_ids` to that missing resource.
+2. If `town_center_tier >= 2` (TC2 already built): Advance T2 military structures from `t2_next_structures` — prioritize `UpgradeBuilding(Barracks)` (Barracks_T2: 100W/100I/50G), `PlaceBuilding(Stables)` (250W/150I/50G), or `PlaceBuilding(Engineer)` (300W/200I/100G) at `suggested_build_position` when `can_start_now` is true, or assign workers to `needed_upgrade_gather_resources` to gather missing resources."""
+
+
+def _select_domain_rubric(prompt: str, decision: RouteDecision) -> str:
+    lower = prompt.lower()
+    if decision.intent == "economy":
+        return _RUBRIC_OPTIMIZE_ECONOMY
+    if decision.intent == "technology":
+        return _RUBRIC_PLAN_T2_UPGRADE
+    if decision.intent == "combat":
+        if "counter" in lower:
+            return _RUBRIC_COUNTER_ARMY
+        return _RUBRIC_ASSESS_THREAT
+    return ""
 
 _JSON_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S | re.I)
 
@@ -81,6 +131,49 @@ def _load_mcp_modules() -> tuple[Any, Any]:
     uc_mod = _load("unity_client", MCP_SERVER_DIR / "unity_client.py")
     srv_mod = _load("rts_mcp_server", MCP_SERVER_DIR / "server.py")
     return uc_mod, srv_mod
+
+
+_ZERO_ARG_MCP_TOOLS = frozenset(
+    {
+        "get_player_resources",
+        "get_army_status",
+        "get_visible_enemies",
+        "get_technology_status",
+    }
+)
+
+
+def _coerce_llm_tool_arguments(tool_name: str, raw_args: Any) -> dict[str, Any]:
+    """Normalize common small-LLM tool-calling quirks before MCP invocation."""
+    args = dict(raw_args) if isinstance(raw_args, Mapping) else {}
+    if tool_name in _ZERO_ARG_MCP_TOOLS:
+        # Zero-arg tools are strictly session-bound server-side; drop any hallucinated kwargs.
+        return {}
+    if tool_name == "estimate_plan_cost":
+        actions = args.get("actions")
+        if isinstance(actions, str):
+            try:
+                parsed = json.loads(actions)
+                if isinstance(parsed, list):
+                    args["actions"] = parsed
+                elif isinstance(parsed, dict):
+                    args["actions"] = [parsed]
+            except json.JSONDecodeError:
+                pass
+        elif isinstance(actions, dict):
+            args["actions"] = [actions]
+        return {"actions": args.get("actions", [])}
+    if tool_name == "search_game_knowledge":
+        clean: dict[str, Any] = {"query": str(args.get("query", ""))}
+        if "category" in args:
+            clean["category"] = args["category"]
+        if "top_k" in args:
+            try:
+                clean["top_k"] = int(args["top_k"])
+            except (TypeError, ValueError):
+                clean["top_k"] = 5
+        return clean
+    return args
 
 
 def _extract_mcp_result_json(result: Any) -> dict[str, Any]:
@@ -191,6 +284,81 @@ def extract_action_plan_json(text: str) -> tuple[dict[str, Any] | None, str | No
     return None, None
 
 
+def _deduplicate_plan_unit_ids(plan: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically partition duplicate UnitInstanceIds across unit-order actions.
+
+    Small local LLMs occasionally paste the full worker ID list into two actions
+    (e.g., Wood + Iron). Splitting shared IDs evenly across those actions preserves
+    the commander's intent while strictly obeying GameActionValidator's 1-order-per-unit rule.
+    """
+    actions = plan.get("Actions")
+    if not isinstance(actions, list) or len(actions) <= 1:
+        return plan
+
+    # Deduplicate within each action first.
+    order_indices: list[int] = []
+    for idx, act in enumerate(actions):
+        if isinstance(act, dict) and isinstance(act.get("UnitInstanceIds"), list):
+            seen_local: set[int] = set()
+            deduped: list[int] = []
+            for uid in act["UnitInstanceIds"]:
+                if isinstance(uid, int) and uid not in seen_local:
+                    seen_local.add(uid)
+                    deduped.append(uid)
+            act["UnitInstanceIds"] = deduped
+            order_indices.append(idx)
+
+    if len(order_indices) <= 1:
+        return plan
+
+    # Check if any unit ID appears in multiple actions.
+    owner_lists: dict[int, list[int]] = {}
+    for idx in order_indices:
+        for uid in actions[idx]["UnitInstanceIds"]:
+            owner_lists.setdefault(uid, []).append(idx)
+
+    if all(len(owners) <= 1 for owners in owner_lists.values()):
+        return plan
+
+    # Assign each shared ID round-robin across the actions that requested it (balanced split).
+    assigned_counts: dict[int, int] = {idx: 0 for idx in order_indices}
+    new_ids: dict[int, list[int]] = {idx: [] for idx in order_indices}
+    for uid, owners in owner_lists.items():
+        if len(owners) == 1:
+            target = owners[0]
+        else:
+            target = min(owners, key=lambda idx: (assigned_counts[idx], idx))
+        new_ids[target].append(uid)
+        assigned_counts[target] += 1
+
+    cleaned_actions: list[dict[str, Any]] = []
+    for idx, act in enumerate(actions):
+        if idx in new_ids:
+            if not new_ids[idx]:
+                continue
+            updated = dict(act)
+            updated["UnitInstanceIds"] = new_ids[idx]
+            cleaned_actions.append(updated)
+        else:
+            cleaned_actions.append(act)
+
+    if not cleaned_actions:
+        return plan
+    updated_plan = dict(plan)
+    updated_plan["Actions"] = cleaned_actions
+    return updated_plan
+
+
+def _is_placement_failure(cost_estimate: Mapping[str, Any]) -> bool:
+    reason = str(cost_estimate.get("failure_reason") or "").lower()
+    missing = " ".join(str(m) for m in (cost_estimate.get("missing_prerequisites") or [])).lower()
+    text = f"{reason} {missing}"
+    return any(
+        cue in text
+        for cue in ("placement overlaps", "unexplored", "outside map bounds", "overlap")
+    )
+
+
 def strip_json_blocks_for_explanation(text: str) -> str:
     """Return clean human-readable explanation text without the raw JSON fence."""
     cleaned = _JSON_FENCE_PATTERN.sub("", text or "").strip()
@@ -210,6 +378,7 @@ class CommanderTurnResult:
     routing: dict[str, Any]
     safety: dict[str, Any]
     hitl_handoff: dict[str, Any] | None = None
+    laya: dict[str, Any] | None = None
 
     def to_response_dict(self) -> dict[str, Any]:
         return {
@@ -224,36 +393,33 @@ class CommanderTurnResult:
             "routing": self.routing,
             "safety": self.safety,
             "hitl_handoff": self.hitl_handoff,
+            "laya": self.laya,
         }
 
 
 class CommanderAgent:
-    """End-to-end Hybrid AI Strategic Commander (Jev System One + MCP + LLM System Two)."""
+    """End-to-end Hybrid AI Strategic Commander (Laya 3-Head Fast Path + MCP + Local LLM)."""
 
     def __init__(
         self,
         *,
         bridge_client: Any,
-        jev_client: JevClient | None = None,
         llm_client: LlmClient | None = None,
-        policy: EscalationPolicy | None = None,
+        laya_engine: LayaEngine | None = None,
+        use_laya: bool = True,
         telemetry: TelemetryLogger | None = None,
         index_dir: Path | str | None = None,
         max_tool_rounds: int = 6,
     ) -> None:
         self.bridge_client = bridge_client
-        self.jev_client = jev_client or JevClient.from_env()
-        self.jev_layer = JevDecisionLayer(self.jev_client)
-        self.policy = policy or EscalationPolicy(EscalationThresholds.from_env())
         self.llm_client = llm_client or create_llm_client_from_env()
+        self.use_laya = bool(use_laya)
+        self.laya_engine = laya_engine if laya_engine is not None else (LayaEngine() if self.use_laya else None)
         self.telemetry = telemetry or TelemetryLogger()
         self.max_tool_rounds = max(1, int(max_tool_rounds))
 
         _, srv_mod = _load_mcp_modules()
-        rerank_cb = self.jev_layer.make_mcp_rerank_callback(
-            poison_threshold=self.policy.thresholds.rag_poison_threshold,
-            min_relevance=self.policy.thresholds.rag_min_relevance,
-        )
+        rerank_cb = make_mcp_rerank_callback()
         self.mcp_server = srv_mod.create_mcp_server(
             bridge_client=self.bridge_client,
             index_dir=index_dir,
@@ -270,19 +436,18 @@ class CommanderAgent:
         *,
         mock_snapshot: str | Path | None = None,
         llm_provider: str | None = None,
-        jev_mode: str | None = None,
+        use_laya: bool = True,
         telemetry_log_path: Path | str | None = None,
         index_dir: Path | str | None = None,
     ) -> CommanderAgent:
         uc_mod, _ = _load_mcp_modules()
         bridge_client = uc_mod.UnityBridgeClient.from_env(mock_snapshot=mock_snapshot)
-        jev_client = JevClient.from_env(mode=jev_mode)
         llm_client = create_llm_client_from_env(provider=llm_provider)
         telemetry = TelemetryLogger(log_path=telemetry_log_path)
         return cls(
             bridge_client=bridge_client,
-            jev_client=jev_client,
             llm_client=llm_client,
+            use_laya=use_laya,
             telemetry=telemetry,
             index_dir=index_dir,
         )
@@ -336,9 +501,9 @@ class CommanderAgent:
         turn_start = time.perf_counter()
         turn_id = f"turn-{uuid.uuid4().hex[:12]}"
 
-        # Step 1: System One Jev guardrail + intent/tool routing (1 batched call).
-        guardrail, routing, jev_ms = self.jev_layer.screen_and_route(prompt)
-        decision = self.policy.decide(guardrail, routing, total_jev_ms=jev_ms)
+        # Step 1: Deterministic security guardrail + intent/tool routing.
+        decision = route_prompt(prompt)
+        laya_ms = decision.routing_ms
 
         if decision.should_block:
             return self._finalize_blocked_turn(
@@ -348,13 +513,27 @@ class CommanderAgent:
                 turn_start=turn_start,
             )
 
-        # Step 2: Select allowed MCP tool definitions based on Jev routing policy.
+        # Step 1b: Hybrid Laya 3-Head Fast Path for live tactical queries (~1-10 ms, zero LLM).
+        laya_meta: dict[str, Any] | None = None
+        if self.use_laya and self.laya_engine is not None and decision.intent != "knowledge_only":
+            fast_result, laya_meta, extra_laya_ms = self._try_laya_fast_path_sync(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                forward_to_unity=forward_to_unity,
+                turn_start=turn_start,
+            )
+            laya_ms += extra_laya_ms
+            if fast_result is not None:
+                return fast_result
+
+        # Step 2: Select allowed MCP tool definitions based on routing policy.
         all_tools = self.mcp_executor.list_tools_sync()
         allowed_names = set(decision.recommended_mcp_tools)
         selected_tools = [t for t in all_tools if t.name in allowed_names] or all_tools
 
-        # Step 3: System Two LLM tool-calling loop over MCP.
-        messages = self._build_initial_messages(prompt, decision)
+        # Step 3: System Two LLM tool-calling loop over MCP (with Laya RAG context if escalated).
+        messages = self._build_initial_messages(prompt, decision, laya_meta=laya_meta)
         mcp_ms = 0.0
         llm_ms = 0.0
         tools_used: list[str] = []
@@ -388,9 +567,19 @@ class CommanderAgent:
                         "error": f"Tool '{tc.name}' is not enabled for this routed turn."
                     }
                 else:
-                    tool_payload = self.mcp_executor.call_tool_sync(tc.name, tc.arguments)
-                    tools_used.append(tc.name)
-                    observations[tc.name] = tool_payload
+                    coerced_args = _coerce_llm_tool_arguments(tc.name, tc.arguments)
+                    try:
+                        tool_payload = self.mcp_executor.call_tool_sync(tc.name, coerced_args)
+                        tools_used.append(tc.name)
+                        observations[tc.name] = tool_payload
+                    except Exception as exc:
+                        uc_mod, _ = _load_mcp_modules()
+                        cause = getattr(exc, "__cause__", None)
+                        if isinstance(exc, uc_mod.BridgeClientError):
+                            raise
+                        if isinstance(cause, uc_mod.BridgeClientError):
+                            raise cause from exc
+                        tool_payload = {"error": f"Tool '{tc.name}' failed: {exc}"}
                 mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
 
                 messages.append(
@@ -402,9 +591,9 @@ class CommanderAgent:
                     }
                 )
 
-        # Step 4: Jev tactical threat triage on Fog-of-War-safe observations (when live state queried).
+        # Step 4: Tactical threat triage on Fog-of-War-safe observations (when live state queried).
         triage, triage_ms = self._run_optional_triage(observations)
-        jev_ms += triage_ms
+        laya_ms += triage_ms
 
         # Step 5: Schema validation + at most 1 bounded repair pass.
         proposed_plan, schema_valid, repair_attempted, final_text, repair_llm_ms = (
@@ -422,6 +611,41 @@ class CommanderAgent:
             mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
             tools_used.append("estimate_plan_cost")
 
+        # Bounded 1-pass feasibility repair when live validator rejects the plan (e.g., bad IDs or pop cap).
+        if (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+            and not repair_attempted
+        ):
+            (
+                proposed_plan,
+                cost_estimate,
+                schema_valid,
+                repair_attempted,
+                final_text,
+                feas_llm_ms,
+                feas_mcp_ms,
+            ) = self._repair_infeasible_plan_sync(
+                proposed_plan=proposed_plan,
+                cost_estimate=cost_estimate,
+                final_text=final_text,
+                messages=messages,
+            )
+            llm_ms += feas_llm_ms
+            mcp_ms += feas_mcp_ms
+        elif (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+        ):
+            reason = cost_estimate.get("failure_reason")
+            advisory = strip_json_blocks_for_explanation(final_text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            final_text = f"{advisory}{suffix}"
+            proposed_plan = None
+            cost_estimate = None
+
         # Step 6: Optional HITL handoff to Unity /propose-plan (never executes directly).
         hitl_handoff = self._maybe_forward_hitl(proposed_plan, forward_to_unity)
 
@@ -437,10 +661,11 @@ class CommanderAgent:
             schema_valid=schema_valid,
             repair_attempted=repair_attempted,
             hitl_handoff=hitl_handoff,
-            jev_ms=jev_ms,
+            laya_ms=laya_ms,
             mcp_ms=mcp_ms,
             llm_ms=llm_ms,
             turn_start=turn_start,
+            laya_meta=laya_meta,
         )
 
     async def _execute_turn_async(
@@ -452,8 +677,8 @@ class CommanderAgent:
         turn_start = time.perf_counter()
         turn_id = f"turn-{uuid.uuid4().hex[:12]}"
 
-        guardrail, routing, jev_ms = self.jev_layer.screen_and_route(prompt)
-        decision = self.policy.decide(guardrail, routing, total_jev_ms=jev_ms)
+        decision = route_prompt(prompt)
+        laya_ms = decision.routing_ms
 
         if decision.should_block:
             return self._finalize_blocked_turn(
@@ -463,11 +688,24 @@ class CommanderAgent:
                 turn_start=turn_start,
             )
 
+        laya_meta: dict[str, Any] | None = None
+        if self.use_laya and self.laya_engine is not None and decision.intent != "knowledge_only":
+            fast_result, laya_meta, extra_laya_ms = await self._try_laya_fast_path_async(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                forward_to_unity=forward_to_unity,
+                turn_start=turn_start,
+            )
+            laya_ms += extra_laya_ms
+            if fast_result is not None:
+                return fast_result
+
         all_tools = await self.mcp_executor.list_tools_async()
         allowed_names = set(decision.recommended_mcp_tools)
         selected_tools = [t for t in all_tools if t.name in allowed_names] or all_tools
 
-        messages = self._build_initial_messages(prompt, decision)
+        messages = self._build_initial_messages(prompt, decision, laya_meta=laya_meta)
         mcp_ms = 0.0
         llm_ms = 0.0
         tools_used: list[str] = []
@@ -501,9 +739,19 @@ class CommanderAgent:
                         "error": f"Tool '{tc.name}' is not enabled for this routed turn."
                     }
                 else:
-                    tool_payload = await self.mcp_executor.call_tool_async(tc.name, tc.arguments)
-                    tools_used.append(tc.name)
-                    observations[tc.name] = tool_payload
+                    coerced_args = _coerce_llm_tool_arguments(tc.name, tc.arguments)
+                    try:
+                        tool_payload = await self.mcp_executor.call_tool_async(tc.name, coerced_args)
+                        tools_used.append(tc.name)
+                        observations[tc.name] = tool_payload
+                    except Exception as exc:
+                        uc_mod, _ = _load_mcp_modules()
+                        cause = getattr(exc, "__cause__", None)
+                        if isinstance(exc, uc_mod.BridgeClientError):
+                            raise
+                        if isinstance(cause, uc_mod.BridgeClientError):
+                            raise cause from exc
+                        tool_payload = {"error": f"Tool '{tc.name}' failed: {exc}"}
                 mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
 
                 messages.append(
@@ -516,7 +764,7 @@ class CommanderAgent:
                 )
 
         triage, triage_ms = self._run_optional_triage(observations)
-        jev_ms += triage_ms
+        laya_ms += triage_ms
 
         proposed_plan, schema_valid, repair_attempted, final_text, repair_llm_ms = (
             self._validate_and_repair_plan(final_text, messages, selected_tools)
@@ -532,6 +780,40 @@ class CommanderAgent:
             mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
             tools_used.append("estimate_plan_cost")
 
+        if (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+            and not repair_attempted
+        ):
+            (
+                proposed_plan,
+                cost_estimate,
+                schema_valid,
+                repair_attempted,
+                final_text,
+                feas_llm_ms,
+                feas_mcp_ms,
+            ) = await self._repair_infeasible_plan_async(
+                proposed_plan=proposed_plan,
+                cost_estimate=cost_estimate,
+                final_text=final_text,
+                messages=messages,
+            )
+            llm_ms += feas_llm_ms
+            mcp_ms += feas_mcp_ms
+        elif (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+        ):
+            reason = cost_estimate.get("failure_reason")
+            advisory = strip_json_blocks_for_explanation(final_text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            final_text = f"{advisory}{suffix}"
+            proposed_plan = None
+            cost_estimate = None
+
         hitl_handoff = self._maybe_forward_hitl(proposed_plan, forward_to_unity)
 
         return self._finalize_completed_turn(
@@ -546,21 +828,433 @@ class CommanderAgent:
             schema_valid=schema_valid,
             repair_attempted=repair_attempted,
             hitl_handoff=hitl_handoff,
-            jev_ms=jev_ms,
+            laya_ms=laya_ms,
             mcp_ms=mcp_ms,
             llm_ms=llm_ms,
             turn_start=turn_start,
+            laya_meta=laya_meta,
+        )
+
+    def _build_laya_summary(
+        self,
+        laya_state: Mapping[str, Any],
+        laya_decision: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "phase": laya_decision.get("phase"),
+            "stateVersion": laya_decision.get("stateVersion"),
+            "actions": dict(laya_decision.get("actions") or {}),
+            "confidence": laya_decision.get("confidence"),
+            "minHeadConfidence": laya_decision.get("minHeadConfidence"),
+            "novelty": laya_decision.get("novelty"),
+            "isUnfamiliar": laya_decision.get("isUnfamiliar"),
+            "shouldEscalate": laya_decision.get("shouldEscalate"),
+            "retrievedNotes": list(laya_decision.get("retrievedNotes") or []),
+            "heads": {
+                h: {
+                    "action": (laya_decision.get("heads", {}).get(h) or {}).get("action"),
+                    "confidence": (laya_decision.get("heads", {}).get(h) or {}).get("confidence"),
+                    "agree": (laya_decision.get("heads", {}).get(h) or {}).get("agree"),
+                    "k": (laya_decision.get("heads", {}).get(h) or {}).get("k"),
+                    "reason": (laya_decision.get("heads", {}).get(h) or {}).get("reason"),
+                    "legalActions": (laya_decision.get("heads", {}).get(h) or {}).get("legalActions", []),
+                }
+                for h in ("production", "workers", "army")
+            },
+            "semanticState": {
+                "armyRatio": laya_state.get("armyRatio"),
+                "enemyVillagersVisible": laya_state.get("enemyVillagersVisible"),
+                "enemyBuildingsVisible": laya_state.get("enemyBuildingsVisible"),
+                "recentEvents": laya_state.get("recentEvents", []),
+            },
+        }
+
+    def _try_laya_fast_path_sync(
+        self,
+        *,
+        turn_id: str,
+        prompt: str,
+        decision: RouteDecision,
+        forward_to_unity: bool,
+        turn_start: float,
+    ) -> tuple[CommanderTurnResult | None, dict[str, Any] | None, float]:
+        assert self.laya_engine is not None
+        snap = self.bridge_client.get_snapshot()
+        laya_state, laya_dec = self.laya_engine.decide_from_snapshot(snap)
+        laya_meta = self._build_laya_summary(laya_state, laya_dec)
+        extra_ms = float(laya_dec.get("latencyMs", 0.0))
+
+        if laya_dec.get("shouldEscalate"):
+            return None, laya_meta, extra_ms
+
+        focus = detect_prompt_focus(prompt, decision.intent)
+        plan, explanation = resolve_laya_decision_to_action_plan(
+            snapshot=snap,
+            laya_state=laya_state,
+            laya_decision=laya_dec,
+            focus=focus,
+        )
+
+        mcp_ms = 0.0
+        tools_used: list[str] = ["laya_3head_decide"]
+        cost_estimate: dict[str, Any] | None = None
+        schema_valid: bool | None = None
+
+        if plan is not None:
+            if self.validate_action_plan(plan):
+                return None, laya_meta, extra_ms
+            schema_valid = True
+            t_mcp = time.perf_counter()
+            cost_estimate = self.mcp_executor.call_tool_sync(
+                "estimate_plan_cost", {"actions": plan["Actions"]}
+            )
+            mcp_ms += round((time.perf_counter() - t_mcp) * 1000.0, 3)
+            tools_used.append("estimate_plan_cost")
+
+            # If Unity rejected a PlaceBuilding spot (overlap / unexplored), try alternate ring spots
+            # right on the fast path (~5-10ms each) instead of escalating to a 10s LLM call.
+            if (
+                isinstance(cost_estimate, dict)
+                and cost_estimate.get("is_valid") is False
+                and any(a.get("Type") == "PlaceBuilding" for a in plan.get("Actions", []))
+                and _is_placement_failure(cost_estimate)
+            ):
+                plan, cost_estimate, retry_ms = self._retry_laya_placement_sync(
+                    snap=snap,
+                    plan=plan,
+                    cost_estimate=cost_estimate,
+                )
+                mcp_ms += retry_ms
+
+            if plan is not None and isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
+                # Fall back cleanly to LLM escalation with Laya's retrieved context
+                return None, laya_meta, extra_ms
+
+        hitl_handoff = self._maybe_forward_hitl(plan, forward_to_unity)
+        return (
+            self._finalize_laya_fast_turn(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                laya_meta=laya_meta,
+                explanation=explanation,
+                tools_used=tools_used,
+                cost_estimate=cost_estimate,
+                proposed_plan=plan,
+                schema_valid=schema_valid,
+                hitl_handoff=hitl_handoff,
+                laya_ms=decision.routing_ms + extra_ms,
+                mcp_ms=mcp_ms,
+                turn_start=turn_start,
+            ),
+            laya_meta,
+            extra_ms,
+        )
+
+    async def _try_laya_fast_path_async(
+        self,
+        *,
+        turn_id: str,
+        prompt: str,
+        decision: RouteDecision,
+        forward_to_unity: bool,
+        turn_start: float,
+    ) -> tuple[CommanderTurnResult | None, dict[str, Any] | None, float]:
+        assert self.laya_engine is not None
+        snap = self.bridge_client.get_snapshot()
+        laya_state, laya_dec = self.laya_engine.decide_from_snapshot(snap)
+        laya_meta = self._build_laya_summary(laya_state, laya_dec)
+        extra_ms = float(laya_dec.get("latencyMs", 0.0))
+
+        if laya_dec.get("shouldEscalate"):
+            return None, laya_meta, extra_ms
+
+        focus = detect_prompt_focus(prompt, decision.intent)
+        plan, explanation = resolve_laya_decision_to_action_plan(
+            snapshot=snap,
+            laya_state=laya_state,
+            laya_decision=laya_dec,
+            focus=focus,
+        )
+
+        mcp_ms = 0.0
+        tools_used: list[str] = ["laya_3head_decide"]
+        cost_estimate: dict[str, Any] | None = None
+        schema_valid: bool | None = None
+
+        if plan is not None:
+            if self.validate_action_plan(plan):
+                return None, laya_meta, extra_ms
+            schema_valid = True
+            t_mcp = time.perf_counter()
+            cost_estimate = await self.mcp_executor.call_tool_async(
+                "estimate_plan_cost", {"actions": plan["Actions"]}
+            )
+            mcp_ms += round((time.perf_counter() - t_mcp) * 1000.0, 3)
+            tools_used.append("estimate_plan_cost")
+
+            if (
+                isinstance(cost_estimate, dict)
+                and cost_estimate.get("is_valid") is False
+                and any(a.get("Type") == "PlaceBuilding" for a in plan.get("Actions", []))
+                and _is_placement_failure(cost_estimate)
+            ):
+                plan, cost_estimate, retry_ms = await self._retry_laya_placement_async(
+                    snap=snap,
+                    plan=plan,
+                    cost_estimate=cost_estimate,
+                )
+                mcp_ms += retry_ms
+
+            if plan is not None and isinstance(cost_estimate, dict) and cost_estimate.get("is_valid") is False:
+                return None, laya_meta, extra_ms
+
+        hitl_handoff = self._maybe_forward_hitl(plan, forward_to_unity)
+        return (
+            self._finalize_laya_fast_turn(
+                turn_id=turn_id,
+                prompt=prompt,
+                decision=decision,
+                laya_meta=laya_meta,
+                explanation=explanation,
+                tools_used=tools_used,
+                cost_estimate=cost_estimate,
+                proposed_plan=plan,
+                schema_valid=schema_valid,
+                hitl_handoff=hitl_handoff,
+                laya_ms=decision.routing_ms + extra_ms,
+                mcp_ms=mcp_ms,
+                turn_start=turn_start,
+            ),
+            laya_meta,
+            extra_ms,
+        )
+
+    def _retry_laya_placement_sync(
+        self,
+        *,
+        snap: Mapping[str, Any],
+        plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        max_retries: int = 8,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float]:
+        """Try alternate clear build spots around TC before giving up on a PlaceBuilding action."""
+        total_ms = 0.0
+        candidates = find_candidate_build_positions(snap, max_candidates=max_retries + 2)
+        orig_pos = next(
+            (a.get("TargetPosition") for a in plan.get("Actions", []) if a.get("Type") == "PlaceBuilding"),
+            None,
+        )
+        tried = 0
+        for pos in candidates:
+            if orig_pos is not None and pos == orig_pos:
+                continue
+            if tried >= max_retries:
+                break
+            tried += 1
+            updated_actions = []
+            for act in plan["Actions"]:
+                if act.get("Type") == "PlaceBuilding":
+                    copy = dict(act)
+                    copy["TargetPosition"] = pos
+                    updated_actions.append(copy)
+                else:
+                    updated_actions.append(act)
+            t0 = time.perf_counter()
+            est = self.mcp_executor.call_tool_sync("estimate_plan_cost", {"actions": updated_actions})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                fixed = dict(plan)
+                fixed["Actions"] = updated_actions
+                return fixed, est, total_ms
+
+        # If every ring spot is blocked, keep any non-building actions on the fast path.
+        remaining = [a for a in plan["Actions"] if a.get("Type") != "PlaceBuilding"]
+        if remaining:
+            t0 = time.perf_counter()
+            est = self.mcp_executor.call_tool_sync("estimate_plan_cost", {"actions": remaining})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                trimmed = dict(plan)
+                trimmed["Actions"] = remaining
+                return trimmed, est, total_ms
+
+        return plan, cost_estimate, total_ms
+
+    async def _retry_laya_placement_async(
+        self,
+        *,
+        snap: Mapping[str, Any],
+        plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        max_retries: int = 8,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float]:
+        total_ms = 0.0
+        candidates = find_candidate_build_positions(snap, max_candidates=max_retries + 2)
+        orig_pos = next(
+            (a.get("TargetPosition") for a in plan.get("Actions", []) if a.get("Type") == "PlaceBuilding"),
+            None,
+        )
+        tried = 0
+        for pos in candidates:
+            if orig_pos is not None and pos == orig_pos:
+                continue
+            if tried >= max_retries:
+                break
+            tried += 1
+            updated_actions = []
+            for act in plan["Actions"]:
+                if act.get("Type") == "PlaceBuilding":
+                    copy = dict(act)
+                    copy["TargetPosition"] = pos
+                    updated_actions.append(copy)
+                else:
+                    updated_actions.append(act)
+            t0 = time.perf_counter()
+            est = await self.mcp_executor.call_tool_async("estimate_plan_cost", {"actions": updated_actions})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                fixed = dict(plan)
+                fixed["Actions"] = updated_actions
+                return fixed, est, total_ms
+
+        remaining = [a for a in plan["Actions"] if a.get("Type") != "PlaceBuilding"]
+        if remaining:
+            t0 = time.perf_counter()
+            est = await self.mcp_executor.call_tool_async("estimate_plan_cost", {"actions": remaining})
+            total_ms += round((time.perf_counter() - t0) * 1000.0, 3)
+            if isinstance(est, dict) and est.get("is_valid") is True:
+                trimmed = dict(plan)
+                trimmed["Actions"] = remaining
+                return trimmed, est, total_ms
+
+        return plan, cost_estimate, total_ms
+
+    def _finalize_laya_fast_turn(
+        self,
+        *,
+        turn_id: str,
+        prompt: str,
+        decision: RouteDecision,
+        laya_meta: dict[str, Any],
+        explanation: str,
+        tools_used: list[str],
+        cost_estimate: dict[str, Any] | None,
+        proposed_plan: dict[str, Any] | None,
+        schema_valid: bool | None,
+        hitl_handoff: dict[str, Any] | None,
+        laya_ms: float,
+        mcp_ms: float,
+        turn_start: float,
+    ) -> CommanderTurnResult:
+        total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
+        posture = (
+            proposed_plan.get("Posture")
+            if isinstance(proposed_plan, dict)
+            else str(laya_meta.get("phase") or "expand").lower()
+        )
+        laya_conf = float(laya_meta.get("confidence") or 0.0)
+        threat_urgency = 0.85 if laya_meta.get("phase") == "UNDER_ATTACK" else 0.15
+
+        latency_ms = {
+            "laya_ms": round(laya_ms, 3),
+            "mcp_ms": round(mcp_ms, 3),
+            "llm_ms": 0.0,
+            "total_ms": total_ms,
+        }
+        confidence = {
+            "guardrail_conf": decision.guardrail_conf,
+            "intent_conf": decision.intent_conf,
+            "posture": posture,
+            "posture_conf": laya_conf,
+            "threat_urgency": threat_urgency,
+            "escalated_to_llm": False,
+        }
+        routing = {
+            "intent": decision.intent,
+            "recommended_tools": list(decision.recommended_mcp_tools),
+            "actual_mcp_tools": list(tools_used),
+            "escalation_action": "laya_fastpath",
+        }
+        safety = {
+            "guardrail_blocked": False,
+            "guardrail_label": decision.guardrail_label,
+            "schema_valid": schema_valid,
+            "repair_attempted": False,
+            "validator_accepted": bool(cost_estimate.get("is_valid")) if isinstance(cost_estimate, dict) else None,
+            "hitl_decision": None,
+        }
+        plan_id = proposed_plan.get("PlanId") if isinstance(proposed_plan, dict) else None
+
+        self.telemetry.log_turn(
+            turn_id=turn_id,
+            prompt=prompt,
+            llm_provider="laya_fastpath",
+            laya_ms=latency_ms["laya_ms"],
+            mcp_ms=latency_ms["mcp_ms"],
+            llm_ms=0.0,
+            total_ms=total_ms,
+            intent=decision.intent,
+            recommended_tools=decision.recommended_mcp_tools,
+            actual_mcp_tools=tools_used,
+            escalation_action="laya_fastpath",
+            guardrail_conf=decision.guardrail_conf,
+            intent_conf=decision.intent_conf,
+            posture=posture,
+            posture_conf=laya_conf,
+            threat_urgency=threat_urgency,
+            escalated_to_llm=False,
+            guardrail_blocked=False,
+            guardrail_label=decision.guardrail_label,
+            schema_valid=schema_valid,
+            repair_attempted=False,
+            validator_accepted=safety["validator_accepted"],
+            plan_id=plan_id,
+            extra={"laya_phase": laya_meta.get("phase"), "laya_novelty": laya_meta.get("novelty")},
+        )
+
+        return CommanderTurnResult(
+            turn_id=turn_id,
+            explanation=explanation,
+            posture=posture,
+            confidence=confidence,
+            tools_used=tools_used,
+            cost_estimate=cost_estimate,
+            proposed_plan=proposed_plan,
+            latency_ms=latency_ms,
+            routing=routing,
+            safety=safety,
+            hitl_handoff=hitl_handoff,
+            laya=laya_meta,
         )
 
     @staticmethod
-    def _build_initial_messages(prompt: str, decision: EscalationDecision) -> list[dict[str, Any]]:
+    def _build_initial_messages(
+        prompt: str,
+        decision: RouteDecision,
+        *,
+        laya_meta: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        rubric = _select_domain_rubric(prompt, decision)
         hint = (
-            f"System One Jev Routing Hint: intent={decision.intent} "
+            f"Routing Hint: intent={decision.intent} "
             f"(confidence={decision.intent_conf:.2f}), action={decision.action}, "
             f"recommended_tools={list(decision.recommended_mcp_tools)}."
         )
+        parts = [SYSTEM_PROMPT]
+        if rubric:
+            parts.append(rubric)
+        parts.append(hint)
+        if laya_meta:
+            notes = "; ".join(str(n) for n in (laya_meta.get("retrievedNotes") or [])[:3])
+            parts.append(
+                f"LAYA RETRIEVED CONTEXT (escalated due to low confidence or novelty): "
+                f"phase={laya_meta.get('phase')}, suggested_heads={laya_meta.get('actions')}, "
+                f"confidence={laya_meta.get('confidence')}, novelty={laya_meta.get('novelty')}. "
+                f"Similar taught situations: {notes}"
+            )
         return [
-            {"role": "system", "content": f"{SYSTEM_PROMPT}\n{hint}"},
+            {"role": "system", "content": "\n".join(parts)},
             {"role": "user", "content": prompt},
         ]
 
@@ -571,13 +1265,13 @@ class CommanderAgent:
         live_keys = {"get_player_resources", "get_army_status", "get_visible_enemies", "get_technology_status"}
         if not live_keys.intersection(observations.keys()):
             return None, 0.0
-        triage = self.jev_layer.triage_tactical_state(
+        triage = triage_tactical_observations(
             resources=observations.get("get_player_resources"),
             army=observations.get("get_army_status"),
             visible_enemies=observations.get("get_visible_enemies"),
             technology=observations.get("get_technology_status"),
         )
-        return triage, triage.jev_ms
+        return triage, triage.elapsed_ms
 
     def _validate_and_repair_plan(
         self,
@@ -593,7 +1287,8 @@ class CommanderAgent:
 
         errors = [parse_error] if parse_error else self.validate_action_plan(plan or {})
         if not errors:
-            return plan, True, False, final_text, 0.0
+            assert plan is not None
+            return _deduplicate_plan_unit_ids(plan), True, False, final_text, 0.0
 
         # Bounded 1-pass schema repair
         repair_prompt = (
@@ -618,7 +1313,7 @@ class CommanderAgent:
             )
         )
         if not repaired_errors and repaired_plan is not None:
-            return repaired_plan, True, True, repaired_out.text, repair_ms
+            return _deduplicate_plan_unit_ids(repaired_plan), True, True, repaired_out.text, repair_ms
 
         # Fallback cleanly to advisory-only reply (never emit an invalid ActionPlan).
         advisory = strip_json_blocks_for_explanation(final_text)
@@ -629,6 +1324,152 @@ class CommanderAgent:
             f"{advisory} (Advisory only: proposed ActionPlan omitted after schema validation failed.)",
             repair_ms,
         )
+
+    def _build_live_feasibility_context(self) -> dict[str, Any]:
+        """Build a compact, strictly Fog-of-War-safe live state digest from canonical MCP summaries."""
+        try:
+            snap = self.bridge_client.get_snapshot()
+        except Exception:
+            return {}
+
+        _, srv_mod = _load_mcp_modules()
+        res = srv_mod._summarize_resources(snap)
+        ene = srv_mod._summarize_visible_enemies(snap)
+        tech = srv_mod._summarize_technology(snap, self.bridge_client.technologies_knowledge)
+        return {
+            "resources": {
+                "wood": res["wood"],
+                "iron": res["iron"],
+                "food": res["food"],
+                "gold": res["gold"],
+                "lowest_resource": res["lowest_resource"],
+            },
+            "population": res["population"],
+            "needs_house": res["needs_house"],
+            "can_afford_house": res["can_afford_house"],
+            "needs_farm": res["needs_farm"],
+            "can_afford_farm": res["can_afford_farm"],
+            "max_workers_affordable_now": res["max_workers_affordable_now"],
+            "idle_worker_ids": res["idle_worker_ids"],
+            "worker_ids": res["worker_ids"],
+            "friendly_military_ids": ene["friendly_military_ids"],
+            "power_assessment": ene["power_assessment"],
+            "enemy_units_by_type": ene["enemy_units_by_type"],
+            "enemy_units": ene["enemy_units"][:5],
+            "enemy_buildings": ene["enemy_buildings"][:5],
+            "constructed_buildings": res["constructed_buildings"],
+            "trainable_units_now": res["trainable_units_now"],
+            "town_center_tier": tech["town_center_tier"],
+            "needed_upgrade_gather_resources": tech["needed_upgrade_gather_resources"],
+            "t2_next_structures": tech["t2_next_structures"],
+            "discovered_resource_types": res["discovered_resource_types"],
+            "available_farm_slots": res["available_farm_slots"],
+            "suggested_build_position": res["suggested_build_position"],
+            "suggested_scout_position": ene["suggested_scout_position"],
+            "defensive_rally_position": ene["defensive_rally_position"],
+        }
+
+    def _build_feasibility_repair_messages(
+        self,
+        cost_estimate: Mapping[str, Any],
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        reasons = list(cost_estimate.get("missing_prerequisites") or [])
+        if not reasons and cost_estimate.get("failure_reason"):
+            reasons = [str(cost_estimate["failure_reason"])]
+        live_ctx = self._build_live_feasibility_context()
+        prompt = (
+            "Unity's live GameActionValidator rejected your ActionPlan:\n"
+            + "\n".join(f"- {r}" for r in reasons)
+            + "\n\nExact live Fog-of-War-safe state:\n"
+            + json.dumps(live_ctx, ensure_ascii=False)
+            + "\n\nRevise your ActionPlan so every action is 100% valid and affordable right now "
+            "(copy exact integer IDs and positions above; each UnitInstanceId used at most once; "
+            "only TrainUnit from trainable_units_now; never include PlayerId). "
+            "If no executable action is possible right now, give concise advice with NO ```json block."
+        )
+        return list(messages) + [{"role": "user", "content": prompt}]
+
+    def _repair_infeasible_plan_sync(
+        self,
+        *,
+        proposed_plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        final_text: str,
+        messages: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool | None, bool, str, float, float]:
+        repair_messages = self._build_feasibility_repair_messages(cost_estimate, messages)
+        t0 = time.perf_counter()
+        repaired_out = self.llm_client.generate(repair_messages, [])
+        repair_llm_ms = (time.perf_counter() - t0) * 1000.0
+
+        repaired_plan, parse_err = extract_action_plan_json(repaired_out.text)
+        if repaired_plan is None and parse_err is None:
+            return None, None, None, True, repaired_out.text, repair_llm_ms, 0.0
+
+        if parse_err is None and repaired_plan is not None and not self.validate_action_plan(repaired_plan):
+            repaired_plan = _deduplicate_plan_unit_ids(repaired_plan)
+            t_mcp = time.perf_counter()
+            repaired_est = self.mcp_executor.call_tool_sync(
+                "estimate_plan_cost", {"actions": repaired_plan["Actions"]}
+            )
+            repair_mcp_ms = (time.perf_counter() - t_mcp) * 1000.0
+            if isinstance(repaired_est, dict) and repaired_est.get("is_valid") is True:
+                return repaired_plan, repaired_est, True, True, repaired_out.text, repair_llm_ms, repair_mcp_ms
+            # Still invalid under live validator: fall back to clean advisory-only guidance.
+            reason = (
+                repaired_est.get("failure_reason")
+                if isinstance(repaired_est, dict)
+                else cost_estimate.get("failure_reason")
+            )
+            advisory = strip_json_blocks_for_explanation(repaired_out.text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, repair_mcp_ms
+
+        reason = cost_estimate.get("failure_reason")
+        advisory = strip_json_blocks_for_explanation(final_text)
+        suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+        return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, 0.0
+
+    async def _repair_infeasible_plan_async(
+        self,
+        *,
+        proposed_plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        final_text: str,
+        messages: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool | None, bool, str, float, float]:
+        repair_messages = self._build_feasibility_repair_messages(cost_estimate, messages)
+        t0 = time.perf_counter()
+        repaired_out = self.llm_client.generate(repair_messages, [])
+        repair_llm_ms = (time.perf_counter() - t0) * 1000.0
+
+        repaired_plan, parse_err = extract_action_plan_json(repaired_out.text)
+        if repaired_plan is None and parse_err is None:
+            return None, None, None, True, repaired_out.text, repair_llm_ms, 0.0
+
+        if parse_err is None and repaired_plan is not None and not self.validate_action_plan(repaired_plan):
+            repaired_plan = _deduplicate_plan_unit_ids(repaired_plan)
+            t_mcp = time.perf_counter()
+            repaired_est = await self.mcp_executor.call_tool_async(
+                "estimate_plan_cost", {"actions": repaired_plan["Actions"]}
+            )
+            repair_mcp_ms = (time.perf_counter() - t_mcp) * 1000.0
+            if isinstance(repaired_est, dict) and repaired_est.get("is_valid") is True:
+                return repaired_plan, repaired_est, True, True, repaired_out.text, repair_llm_ms, repair_mcp_ms
+            reason = (
+                repaired_est.get("failure_reason")
+                if isinstance(repaired_est, dict)
+                else cost_estimate.get("failure_reason")
+            )
+            advisory = strip_json_blocks_for_explanation(repaired_out.text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, repair_mcp_ms
+
+        reason = cost_estimate.get("failure_reason")
+        advisory = strip_json_blocks_for_explanation(final_text)
+        suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+        return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, 0.0
 
     def _maybe_forward_hitl(
         self,
@@ -646,12 +1487,12 @@ class CommanderAgent:
         *,
         turn_id: str,
         prompt: str,
-        decision: EscalationDecision,
+        decision: RouteDecision,
         turn_start: float,
     ) -> CommanderTurnResult:
         total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
         latency_ms = {
-            "jev_ms": round(decision.jev_ms, 3),
+            "laya_ms": round(decision.routing_ms, 3),
             "mcp_ms": 0.0,
             "llm_ms": 0.0,
             "total_ms": total_ms,
@@ -665,8 +1506,8 @@ class CommanderAgent:
             "escalated_to_llm": False,
         }
         routing = {
-            "jev_intent": decision.intent,
-            "jev_recommended_tools": [],
+            "intent": decision.intent,
+            "recommended_tools": [],
             "actual_mcp_tools": [],
             "escalation_action": decision.action,
         }
@@ -682,12 +1523,12 @@ class CommanderAgent:
             turn_id=turn_id,
             prompt=prompt,
             llm_provider=self.llm_client.provider,
-            jev_ms=latency_ms["jev_ms"],
+            laya_ms=latency_ms["laya_ms"],
             mcp_ms=0.0,
             llm_ms=0.0,
             total_ms=total_ms,
-            jev_intent=decision.intent,
-            jev_recommended_tools=[],
+            intent=decision.intent,
+            recommended_tools=[],
             actual_mcp_tools=[],
             escalation_action=decision.action,
             guardrail_conf=decision.guardrail_conf,
@@ -719,7 +1560,7 @@ class CommanderAgent:
         *,
         turn_id: str,
         prompt: str,
-        decision: EscalationDecision,
+        decision: RouteDecision,
         triage: TacticalTriageResult | None,
         final_text: str,
         tools_used: list[str],
@@ -728,10 +1569,11 @@ class CommanderAgent:
         schema_valid: bool | None,
         repair_attempted: bool,
         hitl_handoff: dict[str, Any] | None,
-        jev_ms: float,
+        laya_ms: float,
         mcp_ms: float,
         llm_ms: float,
         turn_start: float,
+        laya_meta: dict[str, Any] | None = None,
     ) -> CommanderTurnResult:
         total_ms = round((time.perf_counter() - turn_start) * 1000.0, 3)
         posture = (
@@ -743,7 +1585,7 @@ class CommanderAgent:
         threat_urgency = triage.threat_urgency if triage is not None else None
 
         latency_ms = {
-            "jev_ms": round(jev_ms, 3),
+            "laya_ms": round(laya_ms, 3),
             "mcp_ms": round(mcp_ms, 3),
             "llm_ms": round(llm_ms, 3),
             "total_ms": total_ms,
@@ -756,11 +1598,12 @@ class CommanderAgent:
             "threat_urgency": threat_urgency,
             "escalated_to_llm": True,
         }
+        escalation_action = "laya_escalate_llm" if laya_meta is not None else decision.action
         routing = {
-            "jev_intent": decision.intent,
-            "jev_recommended_tools": list(decision.recommended_mcp_tools),
+            "intent": decision.intent,
+            "recommended_tools": list(decision.recommended_mcp_tools),
             "actual_mcp_tools": list(tools_used),
-            "escalation_action": decision.action,
+            "escalation_action": escalation_action,
         }
         safety = {
             "guardrail_blocked": False,
@@ -778,14 +1621,14 @@ class CommanderAgent:
             turn_id=turn_id,
             prompt=prompt,
             llm_provider=self.llm_client.provider,
-            jev_ms=latency_ms["jev_ms"],
+            laya_ms=latency_ms["laya_ms"],
             mcp_ms=latency_ms["mcp_ms"],
             llm_ms=latency_ms["llm_ms"],
             total_ms=total_ms,
-            jev_intent=decision.intent,
-            jev_recommended_tools=decision.recommended_mcp_tools,
+            intent=decision.intent,
+            recommended_tools=decision.recommended_mcp_tools,
             actual_mcp_tools=tools_used,
-            escalation_action=decision.action,
+            escalation_action=escalation_action,
             guardrail_conf=decision.guardrail_conf,
             intent_conf=decision.intent_conf,
             posture=posture,
@@ -811,4 +1654,5 @@ class CommanderAgent:
             routing=routing,
             safety=safety,
             hitl_handoff=hitl_handoff,
+            laya=laya_meta,
         )

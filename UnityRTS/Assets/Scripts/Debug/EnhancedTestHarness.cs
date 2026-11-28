@@ -1322,7 +1322,11 @@ namespace RTS.DebugTools
             {
                 var b = allBuildings[bi];
                 if (b == null) continue;
-                if (b.NeedsBuilderWork)
+
+                // Never reveal enemy construction progress, farm staffing, or production queues across Fog of War.
+                bool isFriendly = b.BelongsTo(LocalPlayerId);
+
+                if (isFriendly && b.NeedsBuilderWork)
                 {
                     float labelHeight = b.BuildingType == BuildingType.Farm ? 1.4f : 2.8f;
                     Vector3 sp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * labelHeight);
@@ -1349,7 +1353,7 @@ namespace RTS.DebugTools
                     continue;
                 }
 
-                var farm = b.GetComponent<FarmController>();
+                var farm = isFriendly ? b.GetComponent<FarmController>() : null;
                 if (farm != null)
                 {
                     Vector3 fsp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * 1.4f);
@@ -1377,7 +1381,7 @@ namespace RTS.DebugTools
                         }
                     }
                 }
-                else if (IsMilitaryBuilding(b))
+                else if (isFriendly && IsMilitaryBuilding(b))
                 {
                     Vector3 bsp = mainCamera.WorldToScreenPoint(b.transform.position + Vector3.up * 2.5f);
                     if (bsp.z >= 0f)
