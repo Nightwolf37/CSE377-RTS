@@ -59,8 +59,8 @@ namespace RTS.AI
         [Tooltip("Loopback URL of the local Python Commander FastAPI service (127.0.0.1:8766).")]
         [SerializeField] private string commanderServiceUrl = "http://127.0.0.1:8766";
 
-        [Tooltip("HTTP timeout in seconds for /commander/query requests.")]
-        [SerializeField] private float requestTimeoutSeconds = 30f;
+        [Tooltip("HTTP timeout in seconds for /commander/query requests (90s allows cold-loading local Ollama models).")]
+        [SerializeField] private float requestTimeoutSeconds = 90f;
 
         [Tooltip("Whether the AI Commander panel starts expanded on match start.")]
         [SerializeField] private bool startExpanded = false;
@@ -336,7 +336,7 @@ namespace RTS.AI
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Assess Threat"))
             {
-                SubmitQuery("Assess visible enemy threats and recommend immediate defense or scouting.");
+                SubmitQuery("Assess visible enemy threats and decide whether to defend, attack, or scout.");
             }
             if (GUILayout.Button("Optimize Economy"))
             {
@@ -351,7 +351,7 @@ namespace RTS.AI
             }
             if (GUILayout.Button("Plan T2 Upgrade"))
             {
-                SubmitQuery("Check my tech status and plan the upgrade path to Town Center Tier 2.");
+                SubmitQuery("Check my tech status and plan Town Center Tier 2 upgrade or Tier 2 military buildings.");
             }
             GUILayout.EndHorizontal();
             GUI.enabled = true;
@@ -657,9 +657,12 @@ namespace RTS.AI
                 {
                     backendOffline = req.result == UnityWebRequest.Result.ConnectionError;
                     statusIsError = true;
+                    string serverDetail = TryExtractErrorDetail(req.downloadHandler != null ? req.downloadHandler.text : null);
                     statusBanner = backendOffline
                         ? "AI backend offline (run `python ai/agent/service.py` on 127.0.0.1:8766)."
-                        : $"AI Commander request failed (HTTP {req.responseCode}): {req.error}";
+                        : (!string.IsNullOrEmpty(serverDetail)
+                            ? $"HTTP {req.responseCode}: {serverDetail}"
+                            : $"AI Commander request failed (HTTP {req.responseCode}): {req.error}");
                     yield break;
                 }
 
@@ -800,6 +803,20 @@ namespace RTS.AI
             {
                 error = ex.Message;
                 return false;
+            }
+        }
+
+        private static string TryExtractErrorDetail(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return null;
+            try
+            {
+                JObject obj = JObject.Parse(body);
+                return obj.Value<string>("detail") ?? obj.Value<string>("error");
+            }
+            catch
+            {
+                return body.Length > 200 ? body.Substring(0, 200) : body;
             }
         }
 

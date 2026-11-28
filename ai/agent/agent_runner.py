@@ -55,23 +55,59 @@ from ai.agent.telemetry import TelemetryLogger  # noqa: E402
 
 SYSTEM_PROMPT = """You are the AI Strategic Commander for a Unity 6 Age-of-Empires-style multiplayer RTS.
 
-CRITICAL SAFETY & GAMEPLAY RULES:
-1. FOG OF WAR & GROUNDING: You ONLY know what the MCP tools return. NEVER guess or claim knowledge of unseen enemy units, hidden enemy buildings, or unexplored map areas. Only reference units/buildings that exist in this RTS: Units=[Worker, Swordsman, Archer, Spearman, Cavalry, Catapult, Trebuchet]; Buildings=[TownCenter, House, Farm, Barracks, Stables, Engineer].
-2. NO DIRECT EXECUTION & NO PLAYER ID: You cannot execute commands directly. NEVER include `PlayerId`, `player_id`, or `match_id` anywhere in your JSON.
-3. COST VERIFICATION: Before finalizing an ActionPlan, call `get_army_status` / `get_visible_enemies` / `get_player_resources` as needed to obtain real `InstanceId`s, and ALWAYS call `estimate_plan_cost(actions)` via MCP to verify affordability, tech tier, population, and WorkerCost conscription.
-4. STRICT ACTIONPLAN JSON SCHEMA (use ONLY these exact PascalCase keys; NO extra keys):
-   Root object: {"PlanId":"plan-01","Summary":"...","Rationale":"...","Posture":"defend|counter|expand|tech_up|siege|economy","Confidence":0.85,"Actions":[...]}
-   Allowed Actions entries:
+CORE RULES:
+1. FOG OF WAR & GROUNDING: Use ONLY facts returned by MCP tools. NEVER guess unseen enemies or hidden map areas.
+   - `get_army_status` returns ONLY YOUR OWN friendly units. `get_visible_enemies` returns ENEMY units and buildings. Never confuse them.
+2. STRICT SAFETY & IDS:
+   - Never include `PlayerId`, `player_id`, or `match_id` anywhere in JSON.
+   - Never invent `InstanceId`s—copy exact integers from tool outputs (Unity IDs can be negative). Each `UnitInstanceId` may appear in AT MOST ONE action per plan.
+   - Only `TrainUnit` types listed in `trainable_units_now`. To queue a batch (2–4 units), repeat `{"Type":"TrainUnit","UnitType":"..."}` objects in `Actions` (NEVER add a `"Count"` key).
+   - At most ONE `PlaceBuilding` per plan; copy `suggested_build_position` verbatim (`"y": 0.0`).
+3. ACTIONPLAN JSON SCHEMA (exact PascalCase keys, no extra keys):
+   Root: {"PlanId":"plan-01","Summary":"...","Rationale":"...","Posture":"defend|counter|expand|tech_up|siege|economy","Confidence":0.85,"Actions":[...]}
+   Actions:
    - {"Type":"TrainUnit","UnitType":"Worker|Swordsman|Archer|Spearman|Cavalry|Catapult|Trebuchet"}
    - {"Type":"PlaceBuilding","BuildingType":"TownCenter|House|Farm|Barracks|Stables|Engineer","TargetPosition":{"x":0.0,"y":0.0,"z":0.0}}
    - {"Type":"UpgradeBuilding","BuildingType":"TownCenter|Barracks"}
-   - {"Type":"MoveUnits","UnitInstanceIds":[1001],"TargetPosition":{"x":0.0,"y":0.0,"z":0.0}}
-   - {"Type":"AttackTarget","UnitInstanceIds":[1001],"TargetEntityInstanceId":5001}
-   - {"Type":"AssignWorkersToResource","UnitInstanceIds":[1001],"ResourceType":"Wood|Iron|Food|Gold"}
-   - {"Type":"AssignWorkersToFarm","UnitInstanceIds":[1001]}
-   - {"Type":"StopUnits","UnitInstanceIds":[1001]}
-5. CONCISE OUTPUT: Give a concise strategic explanation grounded in the tool outputs. When proposing actions that passed `estimate_plan_cost`, include exactly one fenced ```json ... ``` ActionPlan block. For static knowledge-only questions, answer concisely from `search_game_knowledge` without emitting an ActionPlan.
+   - {"Type":"MoveUnits","UnitInstanceIds":[<id>],"TargetPosition":{"x":0.0,"y":0.0,"z":0.0}}
+   - {"Type":"AttackTarget","UnitInstanceIds":[<id>],"TargetEntityInstanceId":<enemy_id>}
+   - {"Type":"AssignWorkersToResource","UnitInstanceIds":[<worker_id>],"ResourceType":"Wood|Iron|Gold"}
+   - {"Type":"AssignWorkersToFarm","UnitInstanceIds":[<worker_id>]}
+   - {"Type":"StopUnits","UnitInstanceIds":[<id>]}
+4. OUTPUT: Give a concise strategic explanation grounded in tool outputs, followed by at most one fenced ```json ... ``` ActionPlan block (omit the JSON block for knowledge-only or advisory-only answers).
 """
+
+_RUBRIC_ASSESS_THREAT = """TASK FOCUS — ASSESS THREAT (3 postures only, based strictly on `get_visible_enemies`):
+1. SCOUT (`power_assessment == "no_enemy_intel_scout"` / 0 visible enemies): No enemy intel yet. Send 1 scout (`MoveUnits` with `scout_candidate_unit_id` to `suggested_scout_position`), or advise scouting.
+2. DEFEND (`power_assessment == "balanced_or_outnumbered_defend"`): Visible enemy is stronger or balanced vs your forces. Rally friendly military (`MoveUnits` with `friendly_military_ids` to `defensive_rally_position`) and/or train defensive troops from `trainable_units_now` (or build a `Barracks` for 200W/100I if none exists).
+3. ATTACK (`power_assessment == "enemy_weaker_attack_window"`): Visible enemy is considerably weaker. Issue `AttackTarget` with `friendly_military_ids` targeting visible enemy units AND/OR enemy buildings (`enemy_buildings`—demolishing enemy buildings weakens them further)."""
+
+_RUBRIC_OPTIMIZE_ECONOMY = """TASK FOCUS — OPTIMIZE ECONOMY (call `get_player_resources` and treat population + resources together):
+1. Prioritize `lowest_resource` (Wood, Iron, Food, and include Gold whenever `"Gold"` is in `discovered_resource_types`). Note: Wood/Iron/Gold use `AssignWorkersToResource`; Food ONLY comes from Farms (`AssignWorkersToFarm` when `available_farm_slots > 0`, NEVER `AssignWorkersToResource` for Food).
+2. FOOD & FARMS: If `needs_farm` is true (Food low and `available_farm_slots == 0`), propose `PlaceBuilding(Farm)` (`100 Wood, 50 Iron`) at `suggested_build_position` if `can_afford_farm` is true (and assign `idle_worker_ids` to Wood/Iron, NOT to the unbuilt Farm yet); if `can_afford_farm` is false, assign workers to Wood and Iron to afford the Farm.
+3. POPULATION: If you need more workers and `max_workers_affordable_now >= 1`, batch-train 2–4 Workers (`TrainUnit: Worker`, 50 Food, 1 pop; never exceed `max_workers_affordable_now`). If you cannot train Workers because `needs_house` is true (free pop <= 2) and `can_afford_house` is true, build a `House` (`50 Wood, 20 Iron`, `+5` pop) at `suggested_build_position`. Never build a House when `needs_house` is false."""
+
+_RUBRIC_COUNTER_ARMY = """TASK FOCUS — COUNTER VISIBLE ARMY (call `get_visible_enemies` first, plus `get_army_status` / `get_player_resources` if needed):
+1. Read enemy unit types strictly from `get_visible_enemies.enemy_units_by_type` (NEVER from `get_army_status`).
+2. Train optimal counter units from `trainable_units_now` in batches of 2–4 when affordable: Spearman vs Cavalry (3x), Cavalry/Swordsman vs Archer & Siege, Archer/Swordsman vs Infantry/Workers, Catapult/Trebuchet vs Buildings.
+3. If you already have enough combat troops (`friendly_military_power >= visible_enemy_military_power` and `friendly_military_ids` non-empty), commit them: `AttackTarget` to counter-attack a visible enemy unit/building, or `MoveUnits` to `defensive_rally_position` to form a defensive line."""
+
+_RUBRIC_PLAN_T2_UPGRADE = """TASK FOCUS — PLAN T2 UPGRADE (call `get_technology_status`):
+1. If `town_center_tier < 2`: If `TownCenter_T2` has `can_start_now == true` (400W/200I/150G), propose `UpgradeBuilding(TownCenter)`. Otherwise optimize economy for the missing TC2 resources (`needed_upgrade_gather_resources`, especially `"Gold"` when discovered): assign 2–4 workers from `idle_worker_ids` / `worker_ids` to that missing resource.
+2. If `town_center_tier >= 2` (TC2 already built): Advance T2 military structures from `t2_next_structures` — prioritize `UpgradeBuilding(Barracks)` (Barracks_T2: 100W/100I/50G), `PlaceBuilding(Stables)` (250W/150I/50G), or `PlaceBuilding(Engineer)` (300W/200I/100G) at `suggested_build_position` when `can_start_now` is true, or assign workers to `needed_upgrade_gather_resources` to gather missing resources."""
+
+
+def _select_domain_rubric(prompt: str, decision: EscalationDecision) -> str:
+    lower = prompt.lower()
+    if decision.intent == "economy":
+        return _RUBRIC_OPTIMIZE_ECONOMY
+    if decision.intent == "technology":
+        return _RUBRIC_PLAN_T2_UPGRADE
+    if decision.intent == "combat":
+        if "counter" in lower:
+            return _RUBRIC_COUNTER_ARMY
+        return _RUBRIC_ASSESS_THREAT
+    return ""
 
 _JSON_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S | re.I)
 
@@ -92,6 +128,49 @@ def _load_mcp_modules() -> tuple[Any, Any]:
     uc_mod = _load("unity_client", MCP_SERVER_DIR / "unity_client.py")
     srv_mod = _load("rts_mcp_server", MCP_SERVER_DIR / "server.py")
     return uc_mod, srv_mod
+
+
+_ZERO_ARG_MCP_TOOLS = frozenset(
+    {
+        "get_player_resources",
+        "get_army_status",
+        "get_visible_enemies",
+        "get_technology_status",
+    }
+)
+
+
+def _coerce_llm_tool_arguments(tool_name: str, raw_args: Any) -> dict[str, Any]:
+    """Normalize common small-LLM tool-calling quirks before MCP invocation."""
+    args = dict(raw_args) if isinstance(raw_args, Mapping) else {}
+    if tool_name in _ZERO_ARG_MCP_TOOLS:
+        # Zero-arg tools are strictly session-bound server-side; drop any hallucinated kwargs.
+        return {}
+    if tool_name == "estimate_plan_cost":
+        actions = args.get("actions")
+        if isinstance(actions, str):
+            try:
+                parsed = json.loads(actions)
+                if isinstance(parsed, list):
+                    args["actions"] = parsed
+                elif isinstance(parsed, dict):
+                    args["actions"] = [parsed]
+            except json.JSONDecodeError:
+                pass
+        elif isinstance(actions, dict):
+            args["actions"] = [actions]
+        return {"actions": args.get("actions", [])}
+    if tool_name == "search_game_knowledge":
+        clean: dict[str, Any] = {"query": str(args.get("query", ""))}
+        if "category" in args:
+            clean["category"] = args["category"]
+        if "top_k" in args:
+            try:
+                clean["top_k"] = int(args["top_k"])
+            except (TypeError, ValueError):
+                clean["top_k"] = 5
+        return clean
+    return args
 
 
 def _extract_mcp_result_json(result: Any) -> dict[str, Any]:
@@ -200,6 +279,71 @@ def extract_action_plan_json(text: str) -> tuple[dict[str, Any] | None, str | No
             return None, f"Malformed ActionPlan JSON: {exc.msg}"
 
     return None, None
+
+
+def _deduplicate_plan_unit_ids(plan: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically partition duplicate UnitInstanceIds across unit-order actions.
+
+    Small local LLMs occasionally paste the full worker ID list into two actions
+    (e.g., Wood + Iron). Splitting shared IDs evenly across those actions preserves
+    the commander's intent while strictly obeying GameActionValidator's 1-order-per-unit rule.
+    """
+    actions = plan.get("Actions")
+    if not isinstance(actions, list) or len(actions) <= 1:
+        return plan
+
+    # Deduplicate within each action first.
+    order_indices: list[int] = []
+    for idx, act in enumerate(actions):
+        if isinstance(act, dict) and isinstance(act.get("UnitInstanceIds"), list):
+            seen_local: set[int] = set()
+            deduped: list[int] = []
+            for uid in act["UnitInstanceIds"]:
+                if isinstance(uid, int) and uid not in seen_local:
+                    seen_local.add(uid)
+                    deduped.append(uid)
+            act["UnitInstanceIds"] = deduped
+            order_indices.append(idx)
+
+    if len(order_indices) <= 1:
+        return plan
+
+    # Check if any unit ID appears in multiple actions.
+    owner_lists: dict[int, list[int]] = {}
+    for idx in order_indices:
+        for uid in actions[idx]["UnitInstanceIds"]:
+            owner_lists.setdefault(uid, []).append(idx)
+
+    if all(len(owners) <= 1 for owners in owner_lists.values()):
+        return plan
+
+    # Assign each shared ID round-robin across the actions that requested it (balanced split).
+    assigned_counts: dict[int, int] = {idx: 0 for idx in order_indices}
+    new_ids: dict[int, list[int]] = {idx: [] for idx in order_indices}
+    for uid, owners in owner_lists.items():
+        if len(owners) == 1:
+            target = owners[0]
+        else:
+            target = min(owners, key=lambda idx: (assigned_counts[idx], idx))
+        new_ids[target].append(uid)
+        assigned_counts[target] += 1
+
+    cleaned_actions: list[dict[str, Any]] = []
+    for idx, act in enumerate(actions):
+        if idx in new_ids:
+            if not new_ids[idx]:
+                continue
+            updated = dict(act)
+            updated["UnitInstanceIds"] = new_ids[idx]
+            cleaned_actions.append(updated)
+        else:
+            cleaned_actions.append(act)
+
+    if not cleaned_actions:
+        return plan
+    updated_plan = dict(plan)
+    updated_plan["Actions"] = cleaned_actions
+    return updated_plan
 
 
 def strip_json_blocks_for_explanation(text: str) -> str:
@@ -399,9 +543,19 @@ class CommanderAgent:
                         "error": f"Tool '{tc.name}' is not enabled for this routed turn."
                     }
                 else:
-                    tool_payload = self.mcp_executor.call_tool_sync(tc.name, tc.arguments)
-                    tools_used.append(tc.name)
-                    observations[tc.name] = tool_payload
+                    coerced_args = _coerce_llm_tool_arguments(tc.name, tc.arguments)
+                    try:
+                        tool_payload = self.mcp_executor.call_tool_sync(tc.name, coerced_args)
+                        tools_used.append(tc.name)
+                        observations[tc.name] = tool_payload
+                    except Exception as exc:
+                        uc_mod, _ = _load_mcp_modules()
+                        cause = getattr(exc, "__cause__", None)
+                        if isinstance(exc, uc_mod.BridgeClientError):
+                            raise
+                        if isinstance(cause, uc_mod.BridgeClientError):
+                            raise cause from exc
+                        tool_payload = {"error": f"Tool '{tc.name}' failed: {exc}"}
                 mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
 
                 messages.append(
@@ -432,6 +586,41 @@ class CommanderAgent:
             )
             mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
             tools_used.append("estimate_plan_cost")
+
+        # Bounded 1-pass feasibility repair when live validator rejects the plan (e.g., bad IDs or pop cap).
+        if (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+            and not repair_attempted
+        ):
+            (
+                proposed_plan,
+                cost_estimate,
+                schema_valid,
+                repair_attempted,
+                final_text,
+                feas_llm_ms,
+                feas_mcp_ms,
+            ) = self._repair_infeasible_plan_sync(
+                proposed_plan=proposed_plan,
+                cost_estimate=cost_estimate,
+                final_text=final_text,
+                messages=messages,
+            )
+            llm_ms += feas_llm_ms
+            mcp_ms += feas_mcp_ms
+        elif (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+        ):
+            reason = cost_estimate.get("failure_reason")
+            advisory = strip_json_blocks_for_explanation(final_text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            final_text = f"{advisory}{suffix}"
+            proposed_plan = None
+            cost_estimate = None
 
         # Step 6: Optional HITL handoff to Unity /propose-plan (never executes directly).
         hitl_handoff = self._maybe_forward_hitl(proposed_plan, forward_to_unity)
@@ -512,9 +701,19 @@ class CommanderAgent:
                         "error": f"Tool '{tc.name}' is not enabled for this routed turn."
                     }
                 else:
-                    tool_payload = await self.mcp_executor.call_tool_async(tc.name, tc.arguments)
-                    tools_used.append(tc.name)
-                    observations[tc.name] = tool_payload
+                    coerced_args = _coerce_llm_tool_arguments(tc.name, tc.arguments)
+                    try:
+                        tool_payload = await self.mcp_executor.call_tool_async(tc.name, coerced_args)
+                        tools_used.append(tc.name)
+                        observations[tc.name] = tool_payload
+                    except Exception as exc:
+                        uc_mod, _ = _load_mcp_modules()
+                        cause = getattr(exc, "__cause__", None)
+                        if isinstance(exc, uc_mod.BridgeClientError):
+                            raise
+                        if isinstance(cause, uc_mod.BridgeClientError):
+                            raise cause from exc
+                        tool_payload = {"error": f"Tool '{tc.name}' failed: {exc}"}
                 mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
 
                 messages.append(
@@ -543,6 +742,40 @@ class CommanderAgent:
             mcp_ms += (time.perf_counter() - t_mcp) * 1000.0
             tools_used.append("estimate_plan_cost")
 
+        if (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+            and not repair_attempted
+        ):
+            (
+                proposed_plan,
+                cost_estimate,
+                schema_valid,
+                repair_attempted,
+                final_text,
+                feas_llm_ms,
+                feas_mcp_ms,
+            ) = await self._repair_infeasible_plan_async(
+                proposed_plan=proposed_plan,
+                cost_estimate=cost_estimate,
+                final_text=final_text,
+                messages=messages,
+            )
+            llm_ms += feas_llm_ms
+            mcp_ms += feas_mcp_ms
+        elif (
+            proposed_plan is not None
+            and isinstance(cost_estimate, dict)
+            and cost_estimate.get("is_valid") is False
+        ):
+            reason = cost_estimate.get("failure_reason")
+            advisory = strip_json_blocks_for_explanation(final_text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            final_text = f"{advisory}{suffix}"
+            proposed_plan = None
+            cost_estimate = None
+
         hitl_handoff = self._maybe_forward_hitl(proposed_plan, forward_to_unity)
 
         return self._finalize_completed_turn(
@@ -565,13 +798,15 @@ class CommanderAgent:
 
     @staticmethod
     def _build_initial_messages(prompt: str, decision: EscalationDecision) -> list[dict[str, Any]]:
+        rubric = _select_domain_rubric(prompt, decision)
         hint = (
             f"System One Jev Routing Hint: intent={decision.intent} "
             f"(confidence={decision.intent_conf:.2f}), action={decision.action}, "
             f"recommended_tools={list(decision.recommended_mcp_tools)}."
         )
+        system_content = f"{SYSTEM_PROMPT}\n{rubric}\n{hint}" if rubric else f"{SYSTEM_PROMPT}\n{hint}"
         return [
-            {"role": "system", "content": f"{SYSTEM_PROMPT}\n{hint}"},
+            {"role": "system", "content": system_content},
             {"role": "user", "content": prompt},
         ]
 
@@ -604,7 +839,8 @@ class CommanderAgent:
 
         errors = [parse_error] if parse_error else self.validate_action_plan(plan or {})
         if not errors:
-            return plan, True, False, final_text, 0.0
+            assert plan is not None
+            return _deduplicate_plan_unit_ids(plan), True, False, final_text, 0.0
 
         # Bounded 1-pass schema repair
         repair_prompt = (
@@ -629,7 +865,7 @@ class CommanderAgent:
             )
         )
         if not repaired_errors and repaired_plan is not None:
-            return repaired_plan, True, True, repaired_out.text, repair_ms
+            return _deduplicate_plan_unit_ids(repaired_plan), True, True, repaired_out.text, repair_ms
 
         # Fallback cleanly to advisory-only reply (never emit an invalid ActionPlan).
         advisory = strip_json_blocks_for_explanation(final_text)
@@ -640,6 +876,152 @@ class CommanderAgent:
             f"{advisory} (Advisory only: proposed ActionPlan omitted after schema validation failed.)",
             repair_ms,
         )
+
+    def _build_live_feasibility_context(self) -> dict[str, Any]:
+        """Build a compact, strictly Fog-of-War-safe live state digest from canonical MCP summaries."""
+        try:
+            snap = self.bridge_client.get_snapshot()
+        except Exception:
+            return {}
+
+        _, srv_mod = _load_mcp_modules()
+        res = srv_mod._summarize_resources(snap)
+        ene = srv_mod._summarize_visible_enemies(snap)
+        tech = srv_mod._summarize_technology(snap, self.bridge_client.technologies_knowledge)
+        return {
+            "resources": {
+                "wood": res["wood"],
+                "iron": res["iron"],
+                "food": res["food"],
+                "gold": res["gold"],
+                "lowest_resource": res["lowest_resource"],
+            },
+            "population": res["population"],
+            "needs_house": res["needs_house"],
+            "can_afford_house": res["can_afford_house"],
+            "needs_farm": res["needs_farm"],
+            "can_afford_farm": res["can_afford_farm"],
+            "max_workers_affordable_now": res["max_workers_affordable_now"],
+            "idle_worker_ids": res["idle_worker_ids"],
+            "worker_ids": res["worker_ids"],
+            "friendly_military_ids": ene["friendly_military_ids"],
+            "power_assessment": ene["power_assessment"],
+            "enemy_units_by_type": ene["enemy_units_by_type"],
+            "enemy_units": ene["enemy_units"][:5],
+            "enemy_buildings": ene["enemy_buildings"][:5],
+            "constructed_buildings": res["constructed_buildings"],
+            "trainable_units_now": res["trainable_units_now"],
+            "town_center_tier": tech["town_center_tier"],
+            "needed_upgrade_gather_resources": tech["needed_upgrade_gather_resources"],
+            "t2_next_structures": tech["t2_next_structures"],
+            "discovered_resource_types": res["discovered_resource_types"],
+            "available_farm_slots": res["available_farm_slots"],
+            "suggested_build_position": res["suggested_build_position"],
+            "suggested_scout_position": ene["suggested_scout_position"],
+            "defensive_rally_position": ene["defensive_rally_position"],
+        }
+
+    def _build_feasibility_repair_messages(
+        self,
+        cost_estimate: Mapping[str, Any],
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        reasons = list(cost_estimate.get("missing_prerequisites") or [])
+        if not reasons and cost_estimate.get("failure_reason"):
+            reasons = [str(cost_estimate["failure_reason"])]
+        live_ctx = self._build_live_feasibility_context()
+        prompt = (
+            "Unity's live GameActionValidator rejected your ActionPlan:\n"
+            + "\n".join(f"- {r}" for r in reasons)
+            + "\n\nExact live Fog-of-War-safe state:\n"
+            + json.dumps(live_ctx, ensure_ascii=False)
+            + "\n\nRevise your ActionPlan so every action is 100% valid and affordable right now "
+            "(copy exact integer IDs and positions above; each UnitInstanceId used at most once; "
+            "only TrainUnit from trainable_units_now; never include PlayerId). "
+            "If no executable action is possible right now, give concise advice with NO ```json block."
+        )
+        return list(messages) + [{"role": "user", "content": prompt}]
+
+    def _repair_infeasible_plan_sync(
+        self,
+        *,
+        proposed_plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        final_text: str,
+        messages: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool | None, bool, str, float, float]:
+        repair_messages = self._build_feasibility_repair_messages(cost_estimate, messages)
+        t0 = time.perf_counter()
+        repaired_out = self.llm_client.generate(repair_messages, [])
+        repair_llm_ms = (time.perf_counter() - t0) * 1000.0
+
+        repaired_plan, parse_err = extract_action_plan_json(repaired_out.text)
+        if repaired_plan is None and parse_err is None:
+            return None, None, None, True, repaired_out.text, repair_llm_ms, 0.0
+
+        if parse_err is None and repaired_plan is not None and not self.validate_action_plan(repaired_plan):
+            repaired_plan = _deduplicate_plan_unit_ids(repaired_plan)
+            t_mcp = time.perf_counter()
+            repaired_est = self.mcp_executor.call_tool_sync(
+                "estimate_plan_cost", {"actions": repaired_plan["Actions"]}
+            )
+            repair_mcp_ms = (time.perf_counter() - t_mcp) * 1000.0
+            if isinstance(repaired_est, dict) and repaired_est.get("is_valid") is True:
+                return repaired_plan, repaired_est, True, True, repaired_out.text, repair_llm_ms, repair_mcp_ms
+            # Still invalid under live validator: fall back to clean advisory-only guidance.
+            reason = (
+                repaired_est.get("failure_reason")
+                if isinstance(repaired_est, dict)
+                else cost_estimate.get("failure_reason")
+            )
+            advisory = strip_json_blocks_for_explanation(repaired_out.text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, repair_mcp_ms
+
+        reason = cost_estimate.get("failure_reason")
+        advisory = strip_json_blocks_for_explanation(final_text)
+        suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+        return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, 0.0
+
+    async def _repair_infeasible_plan_async(
+        self,
+        *,
+        proposed_plan: dict[str, Any],
+        cost_estimate: dict[str, Any],
+        final_text: str,
+        messages: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool | None, bool, str, float, float]:
+        repair_messages = self._build_feasibility_repair_messages(cost_estimate, messages)
+        t0 = time.perf_counter()
+        repaired_out = self.llm_client.generate(repair_messages, [])
+        repair_llm_ms = (time.perf_counter() - t0) * 1000.0
+
+        repaired_plan, parse_err = extract_action_plan_json(repaired_out.text)
+        if repaired_plan is None and parse_err is None:
+            return None, None, None, True, repaired_out.text, repair_llm_ms, 0.0
+
+        if parse_err is None and repaired_plan is not None and not self.validate_action_plan(repaired_plan):
+            repaired_plan = _deduplicate_plan_unit_ids(repaired_plan)
+            t_mcp = time.perf_counter()
+            repaired_est = await self.mcp_executor.call_tool_async(
+                "estimate_plan_cost", {"actions": repaired_plan["Actions"]}
+            )
+            repair_mcp_ms = (time.perf_counter() - t_mcp) * 1000.0
+            if isinstance(repaired_est, dict) and repaired_est.get("is_valid") is True:
+                return repaired_plan, repaired_est, True, True, repaired_out.text, repair_llm_ms, repair_mcp_ms
+            reason = (
+                repaired_est.get("failure_reason")
+                if isinstance(repaired_est, dict)
+                else cost_estimate.get("failure_reason")
+            )
+            advisory = strip_json_blocks_for_explanation(repaired_out.text)
+            suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+            return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, repair_mcp_ms
+
+        reason = cost_estimate.get("failure_reason")
+        advisory = strip_json_blocks_for_explanation(final_text)
+        suffix = f" (Advisory only: plan omitted because {reason}.)" if reason else " (Advisory only: plan omitted after live validation failed.)"
+        return None, None, True, True, f"{advisory}{suffix}", repair_llm_ms, 0.0
 
     def _maybe_forward_hitl(
         self,

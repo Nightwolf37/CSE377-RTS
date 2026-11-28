@@ -611,6 +611,7 @@ namespace RTS.Buildings
             }
 
             Vector3 pos = spawnPoint != null ? spawnPoint.position : transform.position - transform.forward * 4f;
+            if (pos.y < 0.5f) pos.y = 1.0f;
             Vector2 jitter = UnityEngine.Random.insideUnitCircle * 1.2f; // keep units from stacking visually
             pos += new Vector3(jitter.x, 0f, jitter.y);
             if (Application.isPlaying)

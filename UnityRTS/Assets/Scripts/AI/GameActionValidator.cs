@@ -836,9 +836,21 @@ namespace RTS.AI
             var catalog = ResolveCatalog();
             bool allOk = true;
 
+            // Execute non-conscripting orders (worker assignments, movement, attacks, buildings) before
+            // TrainUnit so worker conscription never despawns a worker referenced by another action in this plan.
+            var orderedIndices = new List<int>(plan.Actions.Count);
             for (int i = 0; i < plan.Actions.Count; i++)
             {
-                var action = plan.Actions[i];
+                if (plan.Actions[i].Type != AiActionType.TrainUnit) orderedIndices.Add(i);
+            }
+            for (int i = 0; i < plan.Actions.Count; i++)
+            {
+                if (plan.Actions[i].Type == AiActionType.TrainUnit) orderedIndices.Add(i);
+            }
+
+            for (int k = 0; k < orderedIndices.Count; k++)
+            {
+                var action = plan.Actions[orderedIndices[k]];
                 string msg = "";
                 bool ok = false;
 
@@ -858,7 +870,13 @@ namespace RTS.AI
                     {
                         BuildingData bData = catalog != null ? catalog.GetBuildingData(action.BuildingType, 1) : null;
                         if (bData != null && bData.Tier == 1 && bData.Prefab != null)
-                            ok = RtsCommandRouter.RequestPlaceBuilding(plan.PlayerId, bData, action.TargetPosition, Quaternion.identity, out msg);
+                        {
+                            Vector3 snappedPos = new Vector3(
+                                action.TargetPosition.x,
+                                EstimatePrefabPivotToBottom(bData.Prefab),
+                                action.TargetPosition.z);
+                            ok = RtsCommandRouter.RequestPlaceBuilding(plan.PlayerId, bData, snappedPos, Quaternion.identity, out msg);
+                        }
                         else
                             msg = $"Tier-1 BuildingData missing for {action.BuildingType}";
                         break;
@@ -985,6 +1003,7 @@ namespace RTS.AI
             var simulatedExtraQueued = new Dictionary<int, int>();
             var simulatedUpgradingIds = new HashSet<int>();
             var simulatedPlacements = new List<(Vector3 center, Vector3 extents)>();
+            var simulatedAssignedUnitIds = new HashSet<int>();
 
             for (int i = 0; i < plan.Actions.Count; i++)
             {
@@ -1213,6 +1232,11 @@ namespace RTS.AI
                                 if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no alive friendly units matched UnitInstanceIds", out failureReason))
                                     return false;
                             }
+                            else if (!TryClaimUnitOrders(units, simulatedAssignedUnitIds))
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: unit(s) already assigned by an earlier action in this plan; each unit may only receive one order per plan", out failureReason))
+                                    return false;
+                            }
                         }
 
                         if (action.TargetEntityInstanceId == 0)
@@ -1261,6 +1285,11 @@ namespace RTS.AI
                                 if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no alive friendly units matched UnitInstanceIds", out failureReason))
                                     return false;
                             }
+                            else if (!TryClaimUnitOrders(units, simulatedAssignedUnitIds))
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: unit(s) already assigned by an earlier action in this plan; each unit may only receive one order per plan", out failureReason))
+                                    return false;
+                            }
                         }
 
                         if (!IsFiniteVector(action.TargetPosition))
@@ -1294,6 +1323,11 @@ namespace RTS.AI
                             if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no alive friendly units matched UnitInstanceIds", out failureReason))
                                 return false;
                         }
+                        else if (!TryClaimUnitOrders(units, simulatedAssignedUnitIds))
+                        {
+                            if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: unit(s) already assigned by an earlier action in this plan; each unit may only receive one order per plan", out failureReason))
+                                return false;
+                        }
                         break;
                     }
 
@@ -1320,6 +1354,11 @@ namespace RTS.AI
                                 if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no available non-conscripted worker in UnitInstanceIds", out failureReason))
                                     return false;
                             }
+                            else if (!TryClaimUnitOrders(units, simulatedAssignedUnitIds))
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: worker(s) already assigned by an earlier action in this plan; split idle_worker_ids into disjoint subsets", out failureReason))
+                                    return false;
+                            }
                         }
 
                         if (!HasAvailableResourceNode(action.ResourceType, localPlayerId, fog))
@@ -1344,6 +1383,11 @@ namespace RTS.AI
                             if (eligibleWorkers == 0 || availableWorkers <= 0)
                             {
                                 if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: no available non-conscripted worker in UnitInstanceIds", out failureReason))
+                                    return false;
+                            }
+                            else if (!TryClaimUnitOrders(units, simulatedAssignedUnitIds))
+                            {
+                                if (!RecordOrFail(collectAllDiagnostics, estimate, $"Action {i}: worker(s) already assigned by an earlier action in this plan; split idle_worker_ids into disjoint subsets", out failureReason))
                                     return false;
                             }
                         }
@@ -1443,6 +1487,32 @@ namespace RTS.AI
                 }
             }
             return count;
+        }
+
+        private static bool TryClaimUnitOrders(List<UnitController> units, HashSet<int> assignedUnitIds)
+        {
+            if (units == null || assignedUnitIds == null)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (units[i] != null && assignedUnitIds.Contains(units[i].GetInstanceID()))
+                {
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (units[i] != null)
+                {
+                    assignedUnitIds.Add(units[i].GetInstanceID());
+                }
+            }
+
+            return true;
         }
 
         private static int GetDictValue(Dictionary<int, int> dict, int key)
@@ -1580,6 +1650,31 @@ namespace RTS.AI
             }
             Vector3 ls = prefab.transform.localScale;
             return new Vector3(Mathf.Abs(ls.x) * 0.5f, Mathf.Abs(ls.y) * 0.5f, Mathf.Abs(ls.z) * 0.5f);
+        }
+
+        private static float EstimatePrefabPivotToBottom(GameObject prefab)
+        {
+            if (prefab == null) return 0f;
+            var box = prefab.GetComponentInChildren<BoxCollider>();
+            if (box != null)
+            {
+                Vector3 s = box.transform.localScale;
+                float halfY = Mathf.Abs(box.size.y * s.y) * 0.5f;
+                float centerY = box.center.y * s.y;
+                float childOffsetY = box.transform == prefab.transform
+                    ? 0f
+                    : box.transform.localPosition.y * prefab.transform.localScale.y;
+                return Mathf.Max(0f, halfY - (centerY + childOffsetY));
+            }
+
+            var mf = prefab.GetComponentInChildren<MeshFilter>();
+            if (mf != null && mf.sharedMesh != null)
+            {
+                Vector3 s = mf.transform.localScale;
+                return Mathf.Max(0f, -(mf.sharedMesh.bounds.min.y * s.y));
+            }
+
+            return Mathf.Abs(prefab.transform.localScale.y) * 0.5f;
         }
 
         private static bool IsFiniteVector(Vector3 v)

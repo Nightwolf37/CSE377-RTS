@@ -369,6 +369,31 @@ class McpServerPhase3TestCase(unittest.TestCase):
         self.assertFalse(overflow_est["workers"]["has_enough"])
         self.assertEqual(overflow_est["workers"]["required_conscripted"], 8)
 
+        # Double-assigning the same worker ID to two jobs in one plan must be rejected.
+        dup_worker_est = _extract_tool_json(
+            asyncio.run(
+                server.call_tool(
+                    "estimate_plan_cost",
+                    {
+                        "actions": [
+                            {
+                                "Type": "AssignWorkersToResource",
+                                "UnitInstanceIds": [1101, 1102],
+                                "ResourceType": "Wood",
+                            },
+                            {
+                                "Type": "AssignWorkersToResource",
+                                "UnitInstanceIds": [1102, 1103],
+                                "ResourceType": "Iron",
+                            },
+                        ]
+                    },
+                )
+            )
+        )
+        self.assertFalse(dup_worker_est["is_valid"])
+        self.assertIn("already assigned", dup_worker_est["failure_reason"])
+
         # Spoofed PlayerId inside actions must be rejected immediately.
         spoof_est = _extract_tool_json(
             asyncio.run(
@@ -436,9 +461,10 @@ class McpServerPhase3TestCase(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp_dir:
                 session_file = Path(tmp_dir) / "unity_bridge_session.json"
+                # Write with UTF-8 BOM to guard against C# Encoding.UTF8 preamble regressions.
                 session_file.write_text(
                     json.dumps({"url": f"http://127.0.0.1:{port}", "port": port, "token": token}),
-                    encoding="utf-8",
+                    encoding="utf-8-sig",
                 )
 
                 client = UnityBridgeClient.from_env(

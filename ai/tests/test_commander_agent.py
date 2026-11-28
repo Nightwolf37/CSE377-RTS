@@ -216,6 +216,30 @@ class CommanderAgentPhase5TestCase(unittest.TestCase):
             self.assertIsNone(res.proposed_plan)
             self.assertIn("Advisory only", res.explanation)
 
+        # Case C: Schema-valid plan that fails live feasibility (e.g. Swordsman with no Barracks)
+        # triggers 1 feasibility repair pass and falls back to advisory-only if still invalid.
+        infeasible_plan = {
+            "PlanId": "plan-no-barracks",
+            "Summary": "Train a Trebuchet without Engineer",
+            "Posture": "defend",
+            "Confidence": 0.8,
+            "Actions": [{"Type": "TrainUnit", "UnitType": "Trebuchet"}],
+        }
+        replay_infeasible = _ReplayLlmClient(
+            [
+                LlmTurnOutput(text=f"Train Trebuchet.\n```json\n{json.dumps(infeasible_plan)}\n```"),
+                LlmTurnOutput(text=f"Still trying Trebuchet.\n```json\n{json.dumps(infeasible_plan)}\n```"),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            log_path = Path(tmp_dir) / "turns_infeasible.jsonl"
+            agent = self._make_agent("early_game_fog.json", log_path, llm_client=replay_infeasible)
+            res = agent.run_turn("Assess visible enemy threats and recommend defense.")
+            self.assertEqual(replay_infeasible.calls, 2)
+            self.assertTrue(res.safety["repair_attempted"])
+            self.assertIsNone(res.proposed_plan)
+            self.assertIn("Advisory only", res.explanation)
+
     def test_telemetry_scrubs_secrets_and_records_section_4_5_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             log_path = Path(tmp_dir) / "turns.jsonl"

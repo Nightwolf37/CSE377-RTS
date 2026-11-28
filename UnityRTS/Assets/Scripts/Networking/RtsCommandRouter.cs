@@ -448,8 +448,12 @@ namespace RTS.Networking
                 return false;
             }
 
-            // Server-side overlap validation
+            // Server-side ground snap & overlap validation (prevents buildings from spawning sunk at y = 0)
             Vector3 checkExtents = EstimatePrefabExtents(data.Prefab);
+            if (position.y < checkExtents.y - 0.01f)
+            {
+                position.y = checkExtents.y;
+            }
             Vector3 checkCenter = new Vector3(position.x, checkExtents.y, position.z);
             var hits = Physics.OverlapBox(checkCenter, checkExtents + Vector3.one * 0.2f, rotation, ~0, QueryTriggerInteraction.Collide);
             for (int i = 0; i < hits.Length; i++)

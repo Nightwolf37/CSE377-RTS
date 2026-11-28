@@ -29672,6 +29672,72 @@ Transform:
   m_CorrespondingSourceObject: {fileID: 7099285725400804510, guid: b3b254cd23d23154182f60655534de59, type: 3}
   m_PrefabInstance: {fileID: 1163517624}
   m_PrefabAsset: {fileID: 0}
+--- !u!1 &1166048206
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1166048209}
+  - component: {fileID: 1166048208}
+  - component: {fileID: 1166048207}
+  m_Layer: 0
+  m_Name: AiCommanderSystem
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1166048207
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1166048206}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7183585bdd2b7494c98c67fad105ea5d, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.AI.AiCommanderPanel
+  enableAiCommander: 1
+  commanderServiceUrl: http://127.0.0.1:8766
+  requestTimeoutSeconds: 90
+  startExpanded: 0
+  enableToggleHotkey: 1
+--- !u!114 &1166048208
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1166048206}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 57b2f8690c8e431ca44b908e59f3a5ad, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.AI.UnityAiBridgeServer
+  enableBridge: 1
+  port: 8765
+  mainThreadTimeoutMs: 5000
+  maxPendingPlans: 16
+--- !u!4 &1166048209
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1166048206}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1001 &1169356887
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -53030,3 +53096,4 @@ SceneRoots:
   - {fileID: 1004622828}
   - {fileID: 2120628040}
   - {fileID: 1438261715}
+  - {fileID: 1166048209}

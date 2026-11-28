@@ -15,7 +15,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,7 +28,10 @@ if str(REPO_ROOT) not in sys.path:
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
-from ai.agent.agent_runner import CommanderAgent  # noqa: E402
+from ai.agent.agent_runner import CommanderAgent, _load_mcp_modules  # noqa: E402
+from ai.agent.llm_providers import LlmProviderError  # noqa: E402
+
+logger = logging.getLogger("cse377.commander.service")
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8766
@@ -84,11 +89,25 @@ def create_app(agent: CommanderAgent | None = None) -> FastAPI:
     async def commander_query(req: CommanderQueryRequest) -> dict[str, Any]:
         if not req.prompt.strip():
             raise HTTPException(status_code=400, detail="prompt must not be empty.")
-        result = await active_agent.run_turn_async(
-            req.prompt.strip(),
-            forward_to_unity=req.forward_to_unity,
-        )
-        return result.to_response_dict()
+        uc_mod, _ = _load_mcp_modules()
+        try:
+            result = await active_agent.run_turn_async(
+                req.prompt.strip(),
+                forward_to_unity=req.forward_to_unity,
+            )
+            return result.to_response_dict()
+        except uc_mod.BridgeClientError as exc:
+            logger.warning("Unity bridge error during /commander/query: %s", exc)
+            raise HTTPException(status_code=503, detail=f"Unity bridge error: {exc}") from exc
+        except LlmProviderError as exc:
+            logger.warning("LLM provider error during /commander/query: %s", exc)
+            raise HTTPException(status_code=502, detail=f"LLM provider error: {exc}") from exc
+        except Exception as exc:
+            traceback.print_exc()
+            raise HTTPException(
+                status_code=500,
+                detail=f"{type(exc).__name__}: {exc}",
+            ) from exc
 
     @app.post("/commander/hitl-feedback")
     def commander_hitl_feedback(req: HitlFeedbackRequest) -> dict[str, Any]:

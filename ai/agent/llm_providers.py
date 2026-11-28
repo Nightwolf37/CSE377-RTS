@@ -409,7 +409,7 @@ class OllamaLlmClient:
         *,
         model: str = "qwen2.5:7b",
         host: str = "http://127.0.0.1:11434",
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 120.0,
     ) -> None:
         self.model = model
         self._url = f"{host.rstrip('/')}/api/chat"
@@ -474,6 +474,37 @@ class OllamaLlmClient:
                     arguments=_safe_json_loads(fn.get("arguments")),
                 )
             )
+        if not calls and tools and text:
+            # Llama 3.1 via Ollama occasionally emits raw {"name": ..., "parameters": ...} in content.
+            allowed_names = {t.name for t in tools}
+            decoder = json.JSONDecoder()
+            idx = 0
+            while idx < len(text):
+                brace = text.find("{", idx)
+                if brace < 0:
+                    break
+                try:
+                    obj, end = decoder.raw_decode(text, brace)
+                except json.JSONDecodeError:
+                    idx = brace + 1
+                    continue
+                idx = end
+                if (
+                    isinstance(obj, dict)
+                    and isinstance(obj.get("name"), str)
+                    and obj["name"] in allowed_names
+                    and ("parameters" in obj or "arguments" in obj)
+                ):
+                    raw_args = obj.get("parameters") if "parameters" in obj else obj.get("arguments")
+                    calls.append(
+                        ToolCall(
+                            id=f"call_{uuid.uuid4().hex[:8]}",
+                            name=obj["name"],
+                            arguments=_safe_json_loads(raw_args),
+                        )
+                    )
+            if calls:
+                text = ""
         return LlmTurnOutput(text=text, tool_calls=calls, provider=self.provider, model=self.model)
 
 
